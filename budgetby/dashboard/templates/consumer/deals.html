@@ -1,0 +1,394 @@
+{% extends "consumer/layout.html" %}
+
+{% set cat_info = categories_taxonomy.get(current_category) if current_category and current_category in categories_taxonomy else None %}
+{% set sub_info = cat_info.subcategories.get(current_sub) if cat_info and cat_info.subcategories and current_sub else None %}
+{% set page_heading = (sub_info.name if sub_info else (cat_info.name if cat_info else 'All Deals & Offers')) %}
+
+{% block title %}{{ page_heading }} Tracker — BudgetBy{% endblock %}
+{% block description %}Browse live {{ page_heading }} across Amazon, Flipkart, Myntra, Ajio, and Nykaa. Filtered against 30, 60 & 120-day median price baselines.{% endblock %}
+
+{% block content %}
+<main class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full pt-4 pb-16">
+    
+    <!-- Breadcrumb -->
+    <nav class="flex items-center gap-2 text-xs text-slate-500 mb-3" aria-label="Breadcrumb">
+        <a href="/" class="hover:text-slate-900 transition flex items-center gap-1">
+            <span>🏠</span> Home
+        </a>
+        <span class="text-slate-300">/</span>
+        <a href="/deals" class="hover:text-slate-900 transition">Deals</a>
+        {% if cat_info %}
+        <span class="text-slate-300">/</span>
+        <a href="/deals?category={{ current_category }}" class="hover:text-slate-900 transition flex items-center gap-1">
+            <span>{{ cat_info.icon }}</span> {{ cat_info.name }}
+        </a>
+        {% if sub_info %}
+        <span class="text-slate-300">/</span>
+        <span class="text-indigo-600 font-bold flex items-center gap-1">
+            <span>{{ sub_info.icon or '🏷️' }}</span> {{ sub_info.name }}
+        </span>
+        {% endif %}
+        {% endif %}
+    </nav>
+
+    <!-- ── Compact Emerald-Slate Hero Header ───────────────────────────── -->
+    <div style="background: linear-gradient(135deg, #ecfdf5 0%, #ffffff 60%, #f8fafc 100%);" class="border border-emerald-200 rounded-2xl p-4 sm:p-5 mb-4 shadow-sm">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700 mb-1">
+                    <span>{% if cat_info %}{{ cat_info.icon }}{% else %}🛍️{% endif %}</span>
+                    Verified Deal Catalog
+                </div>
+                <h1 class="text-xl sm:text-3xl font-black tracking-tight text-slate-900 leading-tight flex items-center flex-wrap gap-2">
+                    <span>{% if sub_info %}{{ sub_info.name }}{% elif cat_info %}{{ cat_info.name }}{% else %}All Live Deals &amp; Offers{% endif %}</span>
+                    <span class="text-xs font-bold px-2.5 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-mono border border-emerald-200 tabular-nums">
+                        {{ (initial_data.total_matches if initial_data and initial_data.total_matches else 0)|format_num }}
+                    </span>
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-600 mt-1">Browse verified discounts ranked by real historical price drop and deal quality score.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ── Visual Subcategories Card Showcase (Shown ONLY on main category page, hidden on dedicated subcategory pages) ─── -->
+    {% if cat_info and cat_info.subcategories and not current_sub %}
+    <section class="mb-6">
+        <div class="mb-3">
+            <h2 class="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <span>{{ cat_info.icon }}</span>
+                <span>Select {{ cat_info.name }} Subcategory</span>
+            </h2>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4 py-1">
+            
+            <!-- All in category large link card -->
+            <a href="/deals?category={{ current_category }}" 
+               class="subcat-card rounded-2xl border transition-all text-left flex flex-col justify-between overflow-hidden min-h-[140px] shadow-sm {% if not current_sub %}bg-indigo-600 text-white border-indigo-600 shadow-md ring-2 ring-indigo-500/30{% else %}bg-white border-slate-200 text-slate-900 hover:border-indigo-400 hover:shadow-md{% endif %}">
+                <div class="w-full h-24 sm:h-28 bg-gradient-to-br from-indigo-500/20 to-purple-500/20 flex items-center justify-center text-4xl">
+                    {{ cat_info.icon }}
+                </div>
+                <div class="p-2.5 sm:p-3">
+                    <span class="text-xs sm:text-sm font-black block leading-tight">All {{ cat_info.name }}</span>
+                    <span class="text-[10px] {% if not current_sub %}text-indigo-100{% else %}text-slate-500{% endif %} font-medium">Browse All Deals</span>
+                </div>
+            </a>
+
+            {% for sub_key, sub_val in cat_info.subcategories.items() %}
+            <a href="/deals?category={{ current_category }}&sub={{ sub_key }}" 
+               data-sub-key="{{ sub_key }}"
+               class="subcat-card relative group rounded-2xl border overflow-hidden transition-all text-left flex flex-col justify-between min-h-[140px] shadow-sm {% if current_sub == sub_key %}bg-indigo-50 border-indigo-600 ring-2 ring-indigo-500/20 shadow-md{% else %}bg-white border-slate-200 hover:border-indigo-400 hover:shadow-md{% endif %}">
+                
+                <!-- Subcategory Image Thumbnail -->
+                <div class="relative w-full h-24 sm:h-28 bg-slate-100 overflow-hidden">
+                    <img src="{{ sub_val.image }}" alt="{{ sub_val.name }}" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" loading="lazy" />
+                    <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent"></div>
+                    <span class="absolute bottom-2 left-2 text-lg drop-shadow">{{ sub_val.icon }}</span>
+                </div>
+
+                <!-- Subcategory Name Inside Box -->
+                <div class="p-2.5 sm:p-3 bg-white">
+                    <span class="text-xs sm:text-sm font-bold text-slate-900 line-clamp-1 block leading-tight group-hover:text-indigo-600 transition">
+                        {{ sub_val.name }}
+                    </span>
+                    <span class="text-[10px] text-indigo-600 font-semibold mt-0.5 block">View Dedicated Page ➔</span>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    <!-- ── Main Deals Feed & Toolbar ─────────────────────────────────── -->
+    <section class="w-full min-w-0">
+        
+        <!-- Toolbar: Filter Products Collapsible Button, Matches Counter, View Toggle & Sorting -->
+        <div class="bg-white border border-slate-200/90 rounded-2xl p-3 sm:p-3.5 mb-3 shadow-sm space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <!-- Filter Products Collapsible Button -->
+                    <button onclick="toggleFilterModal()" 
+                            id="filterModalTriggerBtn" 
+                            class="px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-extrabold text-xs shadow-md transition flex items-center gap-2 shrink-0 whitespace-nowrap">
+                        <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                        <span>Filter</span><span class="hidden sm:inline">Products</span>
+                        <span id="activeFilterBadge" class="hidden px-1.5 py-0.5 rounded-full bg-white text-emerald-700 font-extrabold text-[10px] leading-none">0</span>
+                    </button>
+
+                    <div class="min-w-0">
+                        <h2 id="dealsSectionTitle" class="text-sm sm:text-base font-black text-slate-900 leading-tight truncate">
+                            {% if sub_info %}{{ sub_info.name }}{% elif cat_info %}All {{ cat_info.name }}{% else %}All Live Deals &amp; Offers{% endif %}
+                        </h2>
+                        <span class="text-[11px] text-slate-500 font-medium tabular-nums">
+                            Showing <span id="dealsMatchesCount" class="font-bold text-slate-900">{{ (initial_data.total_matches if initial_data and initial_data.total_matches else 0)|format_num }}</span> products
+                        </span>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                    <!-- Desktop Grid / List Toggle -->
+                    <div class="hidden sm:inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                        <button type="button" onclick="setDealsViewMode('grid')" id="viewModeGridBtn" class="px-2 py-1 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-2xs transition flex items-center gap-1" title="Grid View">
+                            <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i>
+                        </button>
+                        <button type="button" onclick="setDealsViewMode('list')" id="viewModeListBtn" class="px-2 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-900 transition flex items-center gap-1" title="Compact List View">
+                            <i data-lucide="list" class="w-3.5 h-3.5"></i>
+                        </button>
+                    </div>
+
+                    <label for="dealsSortSelect" class="text-xs font-bold text-slate-500 hidden md:inline">Sort:</label>
+                    <select id="dealsSortSelect" onchange="onSortChange(this.value)" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 transition font-bold">
+                        <option value="latest" {% if not current_sort or current_sort == 'latest' %}selected{% endif %}>⚡ Recently Added</option>
+                        <option value="score_desc" {% if current_sort == 'score_desc' or current_sort == 'best' %}selected{% endif %}>🎯 Best Deal Quality</option>
+                        <option value="discount_desc" {% if current_sort == 'discount_desc' %}selected{% endif %}>🔥 Highest Discount %</option>
+                        <option value="price_asc" {% if current_sort == 'price_asc' %}selected{% endif %}>💰 Price: Low to High</option>
+                        <option value="price_desc" {% if current_sort == 'price_desc' %}selected{% endif %}>💎 Price: High to Low</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- 1-Tap Quick Store & Budget Filter Pills -->
+            <div class="pt-2.5 border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px] font-bold">
+                <button type="button" onclick="quickSetStore('')" data-quick-store="" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition {% if not current_platform %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">All Stores</button>
+                <button type="button" onclick="quickSetStore('amazon')" data-quick-store="amazon" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 transition {% if current_platform == 'amazon' %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}"><span class="w-2 h-2 rounded-full bg-[#FF9900]"></span>Amazon</button>
+                <button type="button" onclick="quickSetStore('flipkart')" data-quick-store="flipkart" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 transition {% if current_platform == 'flipkart' %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}"><span class="w-2 h-2 rounded-full bg-[#2874F0]"></span>Flipkart</button>
+                <button type="button" onclick="quickSetStore('myntra')" data-quick-store="myntra" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 transition {% if current_platform == 'myntra' %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}"><span class="w-2 h-2 rounded-full bg-[#FF3F6C]"></span>Myntra</button>
+                <button type="button" onclick="quickSetStore('ajio')" data-quick-store="ajio" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 transition {% if current_platform == 'ajio' %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}"><span class="w-2 h-2 rounded-full bg-[#D99814]"></span>Ajio</button>
+                <button type="button" onclick="quickSetStore('nykaa')" data-quick-store="nykaa" class="quick-store-pill px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 transition {% if current_platform == 'nykaa' %}bg-slate-900 text-white shadow-2xs{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}"><span class="w-2 h-2 rounded-full bg-[#FC2779]"></span>Nykaa</button>
+                <span class="text-slate-300 px-1 shrink-0">|</span>
+                <button type="button" onclick="quickToggleMaxPrice(499)" id="quickUnder499Btn" class="px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition {% if current_max_price == 499 %}bg-emerald-600 text-white{% else %}bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100{% endif %}">⚡ Under ₹499</button>
+                <button type="button" onclick="quickToggleMaxPrice(999)" id="quickUnder999Btn" class="px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition {% if current_max_price == 999 %}bg-blue-600 text-white{% else %}bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100{% endif %}">💎 Under ₹999</button>
+                <button type="button" onclick="quickToggleMinDiscount(60)" id="quickDisc60Btn" class="px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition {% if current_min_discount >= 60 %}bg-rose-600 text-white{% else %}bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100{% endif %}">🔥 60%+ OFF</button>
+            </div>
+        </div>
+
+        <!-- Active Filter Removable Chips -->
+        <div id="activeFilterChipsBar" class="hidden flex-wrap items-center gap-1.5 mb-3 text-xs"></div>
+
+        <!-- Products Grid Container (2-column dense mobile grid) -->
+        <div id="dealsGrid" class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 transition-opacity duration-200">
+            {% if initial_data and initial_data.deals %}
+                {% set show_check_price = true %}
+                {% for deal in initial_data.deals %}
+                {% include "consumer/partials/product_card.html" %}
+                {% endfor %}
+            {% else %}
+                <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
+                    <span class="text-3xl mb-2 block">🔍</span>
+                    <span class="font-bold text-slate-800 text-sm">No deals found matching your selected criteria.</span>
+                    <p class="text-slate-500 mt-1">Try resetting your filters or selecting a different category.</p>
+                    <button onclick="resetAllFilters()" class="mt-4 px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold text-xs">Reset All Filters</button>
+                </div>
+            {% endif %}
+        </div>
+
+            <!-- Pagination Bar -->
+            <div id="dealsPaginationBar" class="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-white border border-slate-200/90 shadow-sm">
+                <div class="text-xs text-slate-600 font-mono">
+                    Page <span id="dealsCurrentPage" class="font-bold text-slate-900">{{ initial_data.page if initial_data and initial_data.page else 1 }}</span> of <span id="dealsTotalPages" class="font-bold text-slate-900">{{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }}</span>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <button onclick="changeDealsPage(-1)" id="dealsPrevBtn" disabled class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:pointer-events-none text-slate-700 border border-slate-200 transition">
+                        ← Previous
+                    </button>
+                    <button onclick="changeDealsPage(1)" id="dealsNextBtn" {% if not initial_data or initial_data.total_pages <= 1 %}disabled{% endif %} class="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:pointer-events-none text-white transition flex items-center gap-1.5 shadow-sm shadow-indigo-600/20">
+                        <span>Next Page</span>
+                        <span>→</span>
+                    </button>
+                </div>
+            </div>
+
+        </section>
+</main>
+
+<!-- ── Filter Products Slide-Over Drawer Modal ────────────────────────────── -->
+<div id="filterProductsModal" class="hidden fixed inset-0 z-[999999] overflow-hidden">
+    <!-- Backdrop -->
+    <div onclick="closeFilterModal()" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300"></div>
+
+    <!-- Slide-over Container -->
+    <div class="fixed inset-y-0 right-0 max-w-full flex pl-6 sm:pl-10">
+        <div class="w-screen max-w-md h-full max-h-[100dvh] bg-white shadow-2xl flex flex-col justify-between">
+            
+            <!-- Modal Header -->
+            <div class="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold shadow-md shadow-indigo-600/20">
+                        <i data-lucide="sliders-horizontal" class="w-4.5 h-4.5"></i>
+                    </div>
+                    <div>
+                        <h2 class="text-base font-black text-slate-900">Filter Products</h2>
+                        <p class="text-xs text-slate-500">Refine by audience, store, price & discount</p>
+                    </div>
+                </div>
+                <button onclick="closeFilterModal()" class="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition" title="Close filters">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <!-- Modal Body (Scrollable) -->
+            <div class="p-5 overflow-y-auto custom-scrollbar space-y-6 flex-1">
+                
+                <!-- Audience / Gender Filter (Contextual to Fashion, Footwear, Watches, Beauty, Jewellery, Sports) -->
+                {% if not current_category or current_category in ['fashion', 'footwear', 'watches', 'beauty', 'jewellery', 'sports'] %}
+                <div>
+                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                        <span>👥</span> Audience / Gender
+                    </h3>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        <button onclick="onGenderFilterChange('')" data-gender="" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if not current_gender %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            🌟 All
+                        </button>
+                        <button onclick="onGenderFilterChange('men')" data-gender="men" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if current_gender == 'men' %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            👨 Men
+                        </button>
+                        <button onclick="onGenderFilterChange('women')" data-gender="women" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if current_gender == 'women' %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            👩 Women
+                        </button>
+                        <button onclick="onGenderFilterChange('boys')" data-gender="boys" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if current_gender == 'boys' %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            👦 Boys
+                        </button>
+                        <button onclick="onGenderFilterChange('girls')" data-gender="girls" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if current_gender == 'girls' %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            👧 Girls
+                        </button>
+                        <button onclick="onGenderFilterChange('kids')" data-gender="kids" class="gender-btn px-3 py-2.5 rounded-xl text-xs font-bold transition text-center {% if current_gender == 'kids' %}bg-indigo-600 text-white shadow-sm{% else %}bg-slate-100 text-slate-700 hover:bg-slate-200{% endif %}">
+                            👶 Kids
+                        </button>
+                    </div>
+                </div>
+                {% endif %}
+
+                <!-- Store / Platform Filter -->
+                <div>
+                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                        <span>🏪</span> Store / Platform
+                    </h3>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button onclick="onStoreFilterChange('')" id="filterStore_all" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition text-left border {% if not current_platform %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            All 5 Stores
+                        </button>
+                        <button onclick="onStoreFilterChange('amazon')" id="filterStore_amazon" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition flex items-center gap-2 border {% if current_platform == 'amazon' %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            <span class="w-2.5 h-2.5 rounded-full bg-[#FF9900]"></span>
+                            <span>Amazon</span>
+                        </button>
+                        <button onclick="onStoreFilterChange('flipkart')" id="filterStore_flipkart" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition flex items-center gap-2 border {% if current_platform == 'flipkart' %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            <span class="w-2.5 h-2.5 rounded-full bg-[#2874F0]"></span>
+                            <span>Flipkart</span>
+                        </button>
+                        <button onclick="onStoreFilterChange('myntra')" id="filterStore_myntra" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition flex items-center gap-2 border {% if current_platform == 'myntra' %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            <span class="w-2.5 h-2.5 rounded-full bg-[#FF3F6C]"></span>
+                            <span>Myntra</span>
+                        </button>
+                        <button onclick="onStoreFilterChange('ajio')" id="filterStore_ajio" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition flex items-center gap-2 border {% if current_platform == 'ajio' %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            <span class="w-2.5 h-2.5 rounded-full bg-[#D99814]"></span>
+                            <span>Ajio</span>
+                        </button>
+                        <button onclick="onStoreFilterChange('nykaa')" id="filterStore_nykaa" class="store-filter-btn px-3 py-2.5 rounded-xl text-xs transition flex items-center gap-2 border {% if current_platform == 'nykaa' %}bg-indigo-50 border-indigo-600 text-indigo-700 ring-2 ring-indigo-500/20 font-black shadow-sm{% else %}bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold{% endif %}">
+                            <span class="w-2.5 h-2.5 rounded-full bg-[#FC2779]"></span>
+                            <span>Nykaa</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Minimum Discount Filter -->
+                <div>
+                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                        <span>🔥</span> Minimum Discount
+                    </h3>
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                        <button onclick="setMinDiscount(0)" id="discChip0" class="disc-chip px-3 py-2.5 rounded-xl font-bold bg-indigo-600 text-white transition text-center shadow-sm">Any %</button>
+                        <button onclick="setMinDiscount(20)" id="discChip20" class="disc-chip px-3 py-2.5 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">20%+ OFF</button>
+                        <button onclick="setMinDiscount(40)" id="discChip40" class="disc-chip px-3 py-2.5 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">40%+ OFF</button>
+                        <button onclick="setMinDiscount(60)" id="discChip60" class="disc-chip px-3 py-2.5 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">60%+ OFF</button>
+                        <button onclick="setMinDiscount(70)" id="discChip70" class="disc-chip col-span-2 px-3 py-2.5 rounded-xl font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition text-center">🔥 70%+ Off Loot</button>
+                    </div>
+                </div>
+
+                <!-- Custom Price Range & Quick Price Filters -->
+                <div>
+                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                        <span>💰</span> Price Range (₹)
+                    </h3>
+                    <div class="flex items-center gap-2">
+                        <input type="number" id="minPriceInput" placeholder="Min ₹" class="w-1/2 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 font-mono" />
+                        <span class="text-slate-400 text-xs">-</span>
+                        <input type="number" id="maxPriceInput" placeholder="Max ₹" class="w-1/2 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 font-mono" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 mt-2">
+                        <button onclick="onPriceQuickFilter(499)" class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition text-center">⚡ Under ₹499</button>
+                        <button onclick="onPriceQuickFilter(999)" class="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition text-center">⚡ Under ₹999</button>
+                    </div>
+                    <p class="text-[11px] text-slate-400 mt-2 text-center">Price filter applies automatically when you click "Show Products" below</p>
+                </div>
+
+                <!-- Minimum Rating Filter -->
+                <div>
+                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                        <span>⭐</span> Minimum Rating
+                    </h3>
+                    <div class="grid grid-cols-4 gap-2 text-xs">
+                        <button onclick="setMinRating(0)" id="ratingChip0" class="rating-chip px-2.5 py-2 rounded-xl font-bold bg-indigo-600 text-white transition text-center shadow-sm">Any ★</button>
+                        <button onclick="setMinRating(3.5)" id="ratingChip35" class="rating-chip px-2.5 py-2 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">3.5+ ★</button>
+                        <button onclick="setMinRating(4.0)" id="ratingChip40" class="rating-chip px-2.5 py-2 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">4.0+ ★</button>
+                        <button onclick="setMinRating(4.5)" id="ratingChip45" class="rating-chip px-2.5 py-2 rounded-xl font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition text-center">4.5+ ★</button>
+                    </div>
+                </div>
+
+                <!-- Brand Search Helper Note -->
+                <div class="p-3 mb-2 bg-indigo-50/70 border border-indigo-100 rounded-xl text-[11px] text-indigo-900 flex items-start gap-2">
+                    <span class="text-sm">💡</span>
+                    <span><strong>Brand Filtering:</strong> Looking for a specific brand (e.g. Nike, Puma, Boat, Levi's)? Use the top search bar to instantly filter products by brand name.</span>
+                </div>
+
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="p-4 border-t border-slate-200 bg-slate-50 flex items-center gap-3 shrink-0 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+                <button onclick="resetAllFilters()" class="w-1/3 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-200 transition text-center">
+                    Reset All
+                </button>
+                <button onclick="applyFilterDrawer()" class="w-2/3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs transition shadow-md shadow-indigo-600/20 text-center">
+                    Show Products ➔
+                </button>
+            </div>
+
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script id="initial-deals-data" type="application/json">{{ (initial_data or {})|tojson|safe }}</script>
+<script>
+    let draftFilterState = {
+        platform: "{{ current_platform if current_platform else '' }}",
+        gender: "{{ current_gender if current_gender else '' }}",
+        minDiscount: {{ current_min_discount if current_min_discount is defined and current_min_discount else 0 }},
+        minRating: {{ current_min_rating if current_min_rating is defined and current_min_rating else 0 }},
+        minPrice: {{ current_min_price if current_min_price is defined and current_min_price else 0 }},
+        maxPrice: {{ current_max_price if current_max_price is defined and current_max_price else 0 }}
+    };
+
+    const dealsState = {
+        page: {{ current_page if current_page else 1 }},
+        limit: 24,
+        totalPages: {{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }},
+        search: "{{ current_search if current_search else '' }}",
+        platform: "{{ current_platform if current_platform else '' }}",
+        category: "{{ current_category if current_category else '' }}",
+        sub: "{{ current_sub if current_sub else '' }}",
+        gender: "{{ current_gender if current_gender else '' }}",
+        minDiscount: {{ current_min_discount if current_min_discount is defined and current_min_discount else 0 }},
+        minPrice: {{ current_min_price if current_min_price is defined and current_min_price else 0 }},
+        maxPrice: {{ current_max_price if current_max_price is defined and current_max_price else 0 }},
+        minRating: {{ current_min_rating if current_min_rating is defined and current_min_rating else 0 }},
+        verifiedOnly: {{ 'true' if current_verified_only else 'false' }},
+        viewMode: 'grid',
+        sortBy: "{{ current_sort if current_sort else 'latest' }}",
+        items: [],
+        itemsMap: {}
+    };
+    window.__DEALS_INIT_CAT__ = "{{ current_category if current_category else '' }}";
+</script>
+<script src="/static/deals.js?v=1"></script>
+{% endblock %}

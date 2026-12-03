@@ -1,0 +1,400 @@
+{% extends "consumer/layout.html" %}
+
+{% block title %}All-Time Lows (ATL) Showcase — Lowest Prices | BudgetBy{% endblock %}
+{% block description %}Discover products currently selling at their lowest price ever recorded in our history. Rock-bottom discounts across Amazon, Flipkart, Myntra, Ajio, and Nykaa.{% endblock %}
+
+{% block content %}
+<main class="w-full">
+    <!-- ── Page Header ───────────────────────────────────── -->
+    <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full pt-5 pb-3">
+        <!-- Breadcrumb -->
+        <nav class="flex items-center gap-2 text-xs text-slate-500 mb-3" aria-label="Breadcrumb">
+            <a href="/" class="hover:text-slate-900 transition flex items-center gap-1">
+                <span>🏠</span> Home
+            </a>
+            <span class="text-slate-300">/</span>
+            <span class="text-amber-600 font-semibold flex items-center gap-1">
+                <span>👑</span> All-Time Lows
+            </span>
+        </nav>
+
+        <div class="bg-gradient-to-r from-amber-50 via-white to-yellow-50 border border-amber-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                    <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700 mb-1">
+                        <span>🏆</span>
+                        Verified Record Lows
+                    </div>
+                    <h1 class="text-xl sm:text-3xl font-black tracking-tight text-slate-900 leading-tight flex items-center flex-wrap gap-2">
+                        <span>All-Time Low Deals</span>
+                        <span id="statAtlTotal" class="text-xs font-bold px-2.5 py-0.5 bg-amber-100 text-amber-800 rounded-full font-mono border border-amber-200 tabular-nums">
+                            {{ (initial_data.total_matches or (initial_data.deals|length if initial_data and initial_data.deals else 0))|format_num }}
+                        </span>
+                    </h1>
+                    <p class="text-xs sm:text-sm text-slate-600 mt-1">Products currently at the lowest price ever recorded in our tracking history.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ── Filter & Navigation Bar ───────────────────────────────────────── -->
+    <section class="w-full relative sm:sticky sm:top-16 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                <!-- Store Selector Pills -->
+                <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full">
+                    <span class="text-xs font-bold text-slate-500 mr-1 hidden sm:inline shrink-0">Store:</span>
+                    <button onclick="setAtlStoreFilter('')" id="atlStoreAll" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if not current_platform %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        All Stores
+                    </button>
+                    <button onclick="setAtlStoreFilter('amazon')" id="atlStoreAmazon" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 {% if current_platform == 'amazon' %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        <span class="w-2 h-2 rounded-full bg-[#FF9900]"></span>
+                        <span>Amazon</span>
+                    </button>
+                    <button onclick="setAtlStoreFilter('flipkart')" id="atlStoreFlipkart" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 {% if current_platform == 'flipkart' %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        <span class="w-2 h-2 rounded-full bg-[#2874F0]"></span>
+                        <span>Flipkart</span>
+                    </button>
+                    <button onclick="setAtlStoreFilter('myntra')" id="atlStoreMyntra" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 {% if current_platform == 'myntra' %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        <span class="w-2 h-2 rounded-full bg-[#FF3F6C]"></span>
+                        <span>Myntra</span>
+                    </button>
+                    <button onclick="setAtlStoreFilter('ajio')" id="atlStoreAjio" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 {% if current_platform == 'ajio' %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        <span class="w-2 h-2 rounded-full bg-[#D99814]"></span>
+                        <span>Ajio</span>
+                    </button>
+                    <button onclick="setAtlStoreFilter('nykaa')" id="atlStoreNykaa" class="atl-store-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 {% if current_platform == 'nykaa' %}bg-amber-500 text-slate-950 shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200{% endif %}">
+                        <span class="w-2 h-2 rounded-full bg-[#FC2779]"></span>
+                        <span>Nykaa</span>
+                    </button>
+                </div>
+
+                <!-- Category & Sort Dropdowns -->
+                <div class="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                    <select id="atlCategorySelect" onchange="onAtlCategoryChange(this.value)" class="flex-1 sm:flex-initial min-w-0 bg-slate-50 border border-slate-300 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:border-amber-500 transition">
+                        <option value="">All Categories (17)</option>
+                        <option value="fashion" {% if current_category == 'fashion' %}selected{% endif %}>Fashion &amp; Apparel</option>
+                        <option value="beauty" {% if current_category == 'beauty' %}selected{% endif %}>Beauty &amp; Skincare</option>
+                        <option value="electronics" {% if current_category == 'electronics' %}selected{% endif %}>Electronics &amp; Audio</option>
+                        <option value="home" {% if current_category == 'home' %}selected{% endif %}>Home &amp; Kitchen</option>
+                        <option value="sports" {% if current_category == 'sports' %}selected{% endif %}>Sports &amp; Fitness</option>
+                        <option value="footwear" {% if current_category == 'footwear' %}selected{% endif %}>Footwear &amp; Shoes</option>
+                        <option value="watches" {% if current_category == 'watches' %}selected{% endif %}>Watches &amp; Wearables</option>
+                        <option value="bags" {% if current_category == 'bags' %}selected{% endif %}>Bags &amp; Luggage</option>
+                        <option value="health" {% if current_category == 'health' %}selected{% endif %}>Health &amp; Nutrition</option>
+                        <option value="jewellery" {% if current_category == 'jewellery' %}selected{% endif %}>Jewellery &amp; Accessories</option>
+                        <option value="gaming" {% if current_category == 'gaming' %}selected{% endif %}>Gaming &amp; PC</option>
+                        <option value="toys_kids" {% if current_category == 'toys_kids' %}selected{% endif %}>Toys &amp; Baby</option>
+                        <option value="books" {% if current_category == 'books' %}selected{% endif %}>Books &amp; Stationery</option>
+                        <option value="grocery" {% if current_category == 'grocery' %}selected{% endif %}>Grocery &amp; Gourmet</option>
+                        <option value="automotive" {% if current_category == 'automotive' %}selected{% endif %}>Auto &amp; Bikes</option>
+                        <option value="pets" {% if current_category == 'pets' %}selected{% endif %}>Pet Supplies</option>
+                        <option value="miscellaneous" {% if current_category == 'miscellaneous' %}selected{% endif %}>Miscellaneous</option>
+                    </select>
+
+                    <select id="atlSortSelect" onchange="onAtlSortChange(this.value)" class="flex-1 sm:flex-initial min-w-0 bg-slate-50 border border-slate-300 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:border-amber-500 transition">
+                        <option value="latest" {% if not current_sort or current_sort == 'latest' %}selected{% endif %}>⚡ Recently Added</option>
+                        <option value="discount_desc" {% if current_sort in ['discount', 'discount_desc'] %}selected{% endif %}>🔥 Highest Discount %</option>
+                        <option value="price_asc" {% if current_sort == 'price_asc' %}selected{% endif %}>💰 Price: Low to High</option>
+                        <option value="price_desc" {% if current_sort == 'price_desc' %}selected{% endif %}>💎 Price: High to Low</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ── ATL Grid Container ───────────────────────────────────────────── -->
+    <section class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full mt-5 mb-16">
+        <div id="atlGrid" class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 transition-opacity duration-200">
+            {% if initial_data and initial_data.deals %}
+                {% set card_theme = 'atl' %}
+                {% for deal in initial_data.deals %}
+                {% include "consumer/partials/product_card.html" %}
+                {% endfor %}
+            {% else %}
+                <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
+                    No All-Time Low items found matching the selected filter. Try another store or category.
+                </div>
+            {% endif %}
+        </div>
+
+        <!-- Pagination Bar -->
+        <div id="atlPaginationBar" class="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-white border border-slate-200/90 shadow-sm">
+            <div class="text-xs text-slate-600 font-mono">
+                Page <span id="atlCurrentPage" class="font-bold text-slate-900">{{ initial_data.page if initial_data and initial_data.page else 1 }}</span> of <span id="atlTotalPages" class="font-bold text-slate-900">{{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button onclick="changeAtlPage(-1)" id="atlPrevBtn" disabled class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:pointer-events-none text-slate-700 border border-slate-200 transition">
+                    ← Previous
+                </button>
+                <button onclick="changeAtlPage(1)" id="atlNextBtn" {% if not initial_data or initial_data.total_pages <= 1 %}disabled{% endif %} class="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:pointer-events-none text-slate-950 transition flex items-center gap-1.5 shadow-sm shadow-amber-500/20">
+                    <span>Next Page</span>
+                    <span>→</span>
+                </button>
+            </div>
+        </div>
+    </section>
+</main>
+{% endblock %}
+
+{% block extra_scripts %}
+<script id="initial-atl-data" type="application/json">{{ (initial_data or {})|tojson|safe }}</script>
+<script>
+    const atlState = {
+        page: {{ current_page if current_page else 1 }},
+        limit: 24,
+        totalPages: {{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }},
+        store: '{{ current_platform if current_platform else "" }}',
+        category: '{{ current_category if current_category else "" }}',
+        sortBy: '{{ current_sort if current_sort else "latest" }}',
+        items: [],
+        itemsMap: {}
+    };
+
+    let atlAutoRefreshTimer = null;
+    function startAtlAutoRefresh() {
+        if (atlAutoRefreshTimer) clearInterval(atlAutoRefreshTimer);
+        const settings = window.getUserSettings ? window.getUserSettings() : null;
+        const intervalSec = (settings && settings.syncInterval !== undefined && settings.syncInterval > 0) ? Math.max(300, settings.syncInterval) : 600;
+        if (intervalSec <= 0) return;
+        atlAutoRefreshTimer = setInterval(() => {
+            if (atlState.page === 1 && !document.hidden) {
+                loadAtlDeals(true);
+            }
+        }, intervalSec * 1000);
+    }
+
+    function syncAtlWatchlistHearts() {
+        if (!window.isInWatchlist) return;
+        document.querySelectorAll('#atlGrid [data-deal-id]').forEach(card => {
+            const id = card.dataset.dealId;
+            const heartIcon = card.querySelector('[title="Save to Watchlist"] i');
+            if (id && heartIcon && isInWatchlist(id)) {
+                heartIcon.classList.add('fill-rose-500', 'text-rose-500');
+            }
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const rawAtl = document.getElementById('initial-atl-data');
+        let hasInitialData = false;
+        if (rawAtl && rawAtl.textContent.trim()) {
+            try {
+                const parsed = JSON.parse(rawAtl.textContent);
+                if (parsed && parsed.deals && parsed.deals.length > 0) {
+                    atlState.items = (parsed.deals || []).map(d => ({
+                        ...d,
+                        id: d.product_id || d.deal_id,
+                        current_price: d.deal_price !== undefined ? d.deal_price : (d.current_price || 0),
+                        discount_percent: d.discount_pct !== undefined ? d.discount_pct : (d.discount_percent || 0),
+                        drop_percent: d.drop_pct !== undefined ? d.drop_pct : (d.drop_percent || 0),
+                        affiliate_url: d.affiliate_url || d.product_url
+                    }));
+                    atlState.totalPages = parsed.total_pages || 1;
+                    atlState.itemsMap = {};
+                    atlState.items.forEach(d => { atlState.itemsMap[d.id] = d; });
+                    hasInitialData = true;
+                }
+            } catch (e) {}
+        }
+
+        if (!hasInitialData) {
+            loadAtlDeals();
+        } else {
+            if (window.lucide) lucide.createIcons();
+            if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+        }
+        startAtlAutoRefresh();
+    });
+
+    window.addEventListener('budgetby:syncRateChanged', () => {
+        startAtlAutoRefresh();
+    });
+
+    function showSkeletonCards(count = 8) {
+        const grid = document.getElementById('atlGrid');
+        if (!grid) return;
+        grid.innerHTML = Array(count).fill(0).map(() => createSkeletonCardHtml('w-full')).join('');
+        grid.classList.remove('opacity-50', 'pointer-events-none');
+    }
+
+    async function loadAtlDeals(isBackground = false) {
+        if (isBackground && document.hidden) return;
+        const grid = document.getElementById('atlGrid');
+        if (!isBackground) {
+            if (typeof showPageProgress === 'function') showPageProgress();
+            if (grid) {
+                if (atlState.items && atlState.items.length > 0) {
+                    grid.classList.add('opacity-50', 'pointer-events-none');
+                } else {
+                    showSkeletonCards(8);
+                }
+            }
+        }
+
+        try {
+            const params = new URLSearchParams({
+                deal_type: 'atl',
+                page: atlState.page,
+                limit: atlState.limit,
+                sort_by: atlState.sortBy
+            });
+            if (atlState.store) params.append('platform', atlState.store);
+            if (atlState.category) params.append('category', atlState.category);
+
+            const res = await fetch(`/api/public/deals?${params.toString()}`);
+            const data = await res.json();
+
+            atlState.items = (data.deals || data.items || []).map(d => ({
+                ...d,
+                id: d.product_id || d.deal_id,
+                current_price: d.deal_price !== undefined ? d.deal_price : (d.current_price || 0),
+                discount_percent: d.discount_pct !== undefined ? d.discount_pct : (d.discount_percent || 0),
+                drop_percent: d.drop_pct !== undefined ? d.drop_pct : (d.drop_percent || 0),
+                affiliate_url: d.affiliate_url || d.product_url
+            }));
+            atlState.totalPages = data.total_pages || 1;
+
+            const totalMatches = data.total_matches !== undefined ? data.total_matches : (data.total || atlState.items.length);
+            const countEl = document.getElementById('statAtlTotal');
+            if (countEl) countEl.innerText = totalMatches.toLocaleString('en-IN');
+            const pageEl = document.getElementById('atlCurrentPage');
+            if (pageEl) pageEl.innerText = data.page || 1;
+            const totalPageEl = document.getElementById('atlTotalPages');
+            if (totalPageEl) totalPageEl.innerText = atlState.totalPages;
+
+            const prevBtn = document.getElementById('atlPrevBtn');
+            if (prevBtn) prevBtn.disabled = (atlState.page <= 1);
+            const nextBtn = document.getElementById('atlNextBtn');
+            if (nextBtn) nextBtn.disabled = (atlState.page >= atlState.totalPages);
+
+            renderAtlCards(atlState.items);
+        } catch (err) {
+            if (grid && (!atlState.items || atlState.items.length === 0)) {
+                grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Failed to load All-Time Lows. Please refresh.</div>';
+            }
+        } finally {
+            if (typeof hidePageProgress === 'function') hidePageProgress();
+            if (grid) {
+                grid.classList.remove('opacity-50', 'pointer-events-none');
+            }
+        }
+    }
+
+    function renderAtlCards(items) {
+        const grid = document.getElementById('atlGrid');
+        if (items.length === 0) {
+            grid.innerHTML = `<div class="col-span-full py-16 text-center text-xs text-slate-500">No All-Time Low items found matching the selected filters.</div>`;
+            return;
+        }
+
+        atlState.itemsMap = {};
+        const seenPids = new Set();
+        const seenLinks = new Set();
+        const uniqueItems = [];
+
+        items.forEach(d => {
+            const pid = d.product_id || d.id;
+            const link = (d.affiliate_url || d.product_url || '').split('?')[0].toLowerCase();
+            if (seenPids.has(pid) || (link && seenLinks.has(link))) return;
+            seenPids.add(pid);
+            if (link) seenLinks.add(link);
+            atlState.itemsMap[d.id] = d;
+            uniqueItems.push(d);
+        });
+
+        grid.innerHTML = uniqueItems.map(deal => createProductCardHtml(deal, { theme: 'atl', showCheckPrice: true })).join('');
+
+        if (window.lucide) lucide.createIcons();
+        if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+    }
+
+    function setAtlStoreFilter(storeKey) {
+        atlState.store = storeKey;
+        atlState.page = 1;
+        document.querySelectorAll('.atl-store-pill').forEach(btn => {
+            btn.classList.remove('bg-amber-500', 'text-slate-950', 'shadow-sm');
+            btn.classList.add('bg-slate-100', 'text-slate-700');
+        });
+        const activeKey = storeKey ? `atlStore${storeKey.charAt(0).toUpperCase() + storeKey.slice(1)}` : 'atlStoreAll';
+        const activeBtn = document.getElementById(activeKey);
+        if (activeBtn) {
+            activeBtn.classList.remove('bg-slate-100', 'text-slate-700');
+            activeBtn.classList.add('bg-amber-500', 'text-slate-950', 'shadow-sm');
+        }
+        try {
+            const url = new URL(window.location);
+            if (storeKey) url.searchParams.set('platform', storeKey);
+            else url.searchParams.delete('platform');
+            url.searchParams.set('page', '1');
+            window.history.pushState(atlState, '', url);
+        } catch (e) {}
+        loadAtlDeals();
+    }
+
+    function onAtlCategoryChange(cat) {
+        atlState.category = cat;
+        atlState.page = 1;
+        try {
+            const url = new URL(window.location);
+            if (cat) url.searchParams.set('category', cat);
+            else url.searchParams.delete('category');
+            url.searchParams.set('page', '1');
+            window.history.pushState(atlState, '', url);
+        } catch (e) {}
+        loadAtlDeals();
+    }
+
+    function onAtlSortChange(sortBy) {
+        atlState.sortBy = sortBy;
+        atlState.page = 1;
+        try {
+            const url = new URL(window.location);
+            if (sortBy) url.searchParams.set('sort_by', sortBy);
+            else url.searchParams.delete('sort_by');
+            url.searchParams.set('page', '1');
+            window.history.pushState(atlState, '', url);
+        } catch (e) {}
+        loadAtlDeals();
+    }
+
+    function changeAtlPage(delta) {
+        atlState.page = Math.max(1, atlState.page + delta);
+        try {
+            const url = new URL(window.location);
+            url.searchParams.set('page', String(atlState.page));
+            window.history.pushState(atlState, '', url);
+        } catch (e) {}
+        window.scrollTo({ top: 150, behavior: 'smooth' });
+        loadAtlDeals();
+    }
+
+    function handleAtlCardWatchlist(btn, id) {
+        const deal = atlState.itemsMap[id];
+        if (deal) {
+            toggleWatchlist(deal);
+            const icon = btn.querySelector('svg');
+            if (icon) {
+                if (isInWatchlist(deal.id)) {
+                    icon.classList.add('fill-rose-500', 'text-rose-500');
+                } else {
+                    icon.classList.remove('fill-rose-500', 'text-rose-500');
+                }
+            }
+        }
+    }
+
+    function handleAtlCardShare(id) {
+        const deal = atlState.itemsMap[id];
+        if (deal) openShareModal(deal);
+    }
+
+    window.setAtlStoreFilter = setAtlStoreFilter;
+    window.onAtlCategoryChange = onAtlCategoryChange;
+    window.onAtlSortChange = onAtlSortChange;
+    window.changeAtlPage = changeAtlPage;
+    window.handleAtlCardWatchlist = handleAtlCardWatchlist;
+    window.handleAtlCardShare = handleAtlCardShare;
+</script>
+{% endblock %}

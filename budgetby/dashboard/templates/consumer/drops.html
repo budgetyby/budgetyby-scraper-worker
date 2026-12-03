@@ -1,0 +1,390 @@
+{% extends "consumer/layout.html" %}
+
+{% block title %}24-Hour Price Drops Hub — Daily Markdowns | BudgetBy{% endblock %}
+{% block description %}Track real-time 24-hour price cuts and flash drops across Amazon, Flipkart, Myntra, Ajio, and Nykaa. Filtered against 30, 60 & 120-day median and minimum price baselines.{% endblock %}
+
+{% block content %}
+<main class="w-full">
+    <!-- ── Page Header ───────────────────────────────────── -->
+    <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full pt-5 pb-3">
+        <!-- Breadcrumb -->
+        <nav class="flex items-center gap-2 text-xs text-slate-500 mb-3" aria-label="Breadcrumb">
+            <a href="/" class="hover:text-slate-900 transition flex items-center gap-1">
+                <span>🏠</span> Home
+            </a>
+            <span class="text-slate-300">/</span>
+            <span class="text-rose-600 font-semibold flex items-center gap-1">
+                <span>📉</span> 24h Price Drops
+            </span>
+        </nav>
+
+        <div class="bg-gradient-to-r from-rose-50 via-white to-orange-50 border border-rose-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                    <h1 class="text-xl sm:text-3xl font-black tracking-tight text-slate-900 leading-tight flex items-center flex-wrap gap-2">
+                        <span>24-Hour Price Drops</span>
+                        <span id="statDropsTotal" class="text-xs font-bold px-2.5 py-0.5 bg-rose-100 text-rose-800 rounded-full font-mono border border-rose-200 tabular-nums">
+                            {{ (initial_data.total_drops_24h or initial_data.total_matches or initial_data.total or (initial_data.drops|length if initial_data and initial_data.drops else 0))|format_num }}
+                        </span>
+                    </h1>
+                    <p class="text-xs sm:text-sm text-slate-600 mt-1">Freshly detected price drops across Amazon, Flipkart, Myntra, Ajio, and Nykaa in the last 24 hours.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ── Filter & Navigation Bar ───────────────────────────────────────── -->
+    <section class="w-full relative sm:sticky sm:top-16 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                <!-- Drop Percentage Quick Filter Chips -->
+                <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full">
+                    <span class="text-xs font-bold text-slate-500 mr-1 hidden sm:inline shrink-0">Drop Depth:</span>
+                    <button onclick="setDropFilter(0)" id="dropChip0" class="drop-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if current_min_drop is defined and current_min_drop|round_int == 0 %}bg-rose-600 text-white shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">
+                        Any %
+                    </button>
+                    <button onclick="setDropFilter(10)" id="dropChip10" class="drop-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if current_min_drop is defined and current_min_drop|round_int == 10 %}bg-rose-600 text-white shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">
+                        10%+
+                    </button>
+                    <button onclick="setDropFilter(20)" id="dropChip20" class="drop-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if current_min_drop is not defined or current_min_drop|round_int == 20 or current_min_drop|round_int == 15 %}bg-rose-600 text-white shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">
+                        20%+
+                    </button>
+                    <button onclick="setDropFilter(35)" id="dropChip35" class="drop-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if current_min_drop is defined and current_min_drop|round_int == 35 %}bg-rose-600 text-white shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">
+                        35%+
+                    </button>
+                    <button onclick="setDropFilter(50)" id="dropChip50" class="drop-pill whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition font-mono {% if current_min_drop is defined and current_min_drop|round_int == 50 %}bg-rose-600 text-white shadow-sm{% else %}bg-slate-100 hover:bg-slate-200 text-slate-700{% endif %}">
+                        50%+ 🔥
+                    </button>
+                </div>
+
+                <!-- Store & Sort Dropdowns -->
+                <div class="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                    <select id="dropsStoreSelect" onchange="onDropsStoreChange(this.value)" class="flex-1 sm:flex-initial bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:border-rose-500 transition">
+                        <option value="" {% if not current_platform %}selected{% endif %}>All 5 Stores</option>
+                        <option value="amazon" {% if current_platform == 'amazon' %}selected{% endif %}>Amazon</option>
+                        <option value="flipkart" {% if current_platform == 'flipkart' %}selected{% endif %}>Flipkart</option>
+                        <option value="myntra" {% if current_platform == 'myntra' %}selected{% endif %}>Myntra</option>
+                        <option value="ajio" {% if current_platform == 'ajio' %}selected{% endif %}>Ajio</option>
+                        <option value="nykaa" {% if current_platform == 'nykaa' %}selected{% endif %}>Nykaa</option>
+                    </select>
+
+                    <select id="dropsSortSelect" onchange="onDropsSortChange(this.value)" class="flex-1 sm:flex-initial bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:border-rose-500 transition">
+                        <option value="drop_desc" {% if not current_sort or current_sort == 'drop_desc' or current_sort == 'drop_pct' %}selected{% endif %}>🔥 Largest Drop %</option>
+                        <option value="latest" {% if current_sort == 'latest' %}selected{% endif %}>⚡ Recently Dropped</option>
+                        <option value="price_asc" {% if current_sort == 'price_asc' %}selected{% endif %}>💰 Price: Low to High</option>
+                        <option value="price_desc" {% if current_sort == 'price_desc' %}selected{% endif %}>💎 Price: High to Low</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ── Price Drops Grid ─────────────────────────────────────────────── -->
+    <section class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full mt-5 mb-16">
+        <div id="dropsGrid" class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 transition-opacity duration-200">
+            {% if initial_data and initial_data.drops %}
+                {% set card_theme = 'drops' %}
+                {% for deal in initial_data.drops %}
+                {% include "consumer/partials/product_card.html" %}
+                {% endfor %}
+            {% else %}
+                <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
+                    No 24-hour price drops found for the selected filter. Try lowering the minimum drop percentage.
+                </div>
+            {% endif %}
+        </div>
+
+        <!-- Pagination Bar -->
+        <div id="dropsPaginationBar" class="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-white border border-slate-200/90 shadow-sm">
+            <div class="text-xs text-slate-600 font-mono">
+                Page <span id="dropsCurrentPage" class="font-bold text-slate-900">{{ initial_data.page if initial_data and initial_data.page else 1 }}</span> of <span id="dropsTotalPages" class="font-bold text-slate-900">{{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button onclick="changeDropsPage(-1)" id="dropsPrevBtn" disabled class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:pointer-events-none text-slate-700 border border-slate-200 transition">
+                    ← Previous
+                </button>
+                <button onclick="changeDropsPage(1)" id="dropsNextBtn" {% if not initial_data or initial_data.total_pages <= 1 %}disabled{% endif %} class="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:pointer-events-none text-white transition flex items-center gap-1.5 shadow-sm shadow-rose-600/20">
+                    <span>Next Page</span>
+                    <span>→</span>
+                </button>
+            </div>
+        </div>
+    </section>
+</main>
+{% endblock %}
+
+{% block extra_scripts %}
+<script id="initial-drops-data" type="application/json">{{ (initial_data or {})|tojson|safe }}</script>
+<script>
+    const dropsState = {
+        page: {{ current_page if current_page else 1 }},
+        limit: 24,
+        totalPages: {{ initial_data.total_pages if initial_data and initial_data.total_pages else 1 }},
+        minDrop: {{ current_min_drop if current_min_drop is not none else 20 }},
+        platform: '{{ current_platform if current_platform else "" }}',
+        sortBy: '{{ current_sort if current_sort else "drop_desc" }}',
+        items: [],
+        itemsMap: {}
+    };
+
+    let dropsAutoRefreshTimer = null;
+    function startDropsAutoRefresh() {
+        if (dropsAutoRefreshTimer) clearInterval(dropsAutoRefreshTimer);
+        const settings = window.getUserSettings ? window.getUserSettings() : null;
+        const intervalSec = (settings && settings.syncInterval !== undefined && settings.syncInterval > 0) ? Math.max(300, settings.syncInterval) : 600;
+        if (intervalSec <= 0) return;
+        dropsAutoRefreshTimer = setInterval(() => {
+            if (dropsState.page === 1 && !document.hidden) {
+                loadPriceDrops(true);
+            }
+        }, intervalSec * 1000);
+    }
+
+    function syncDropsWatchlistHearts() {
+        if (!window.isInWatchlist) return;
+        document.querySelectorAll('#dropsGrid [data-deal-id]').forEach(card => {
+            const id = card.dataset.dealId;
+            const heartIcon = card.querySelector('[title="Save to Watchlist"] i');
+            if (id && heartIcon && isInWatchlist(id)) {
+                heartIcon.classList.add('fill-rose-500', 'text-rose-500');
+            }
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const rawDrops = document.getElementById('initial-drops-data');
+        let hasInitialData = false;
+        if (rawDrops && rawDrops.textContent.trim()) {
+            try {
+                const parsed = JSON.parse(rawDrops.textContent);
+                if (parsed && parsed.drops && parsed.drops.length > 0) {
+                    dropsState.items = (parsed.drops || []).map(d => ({
+                        ...d,
+                        id: d.product_id || d.deal_id,
+                        current_price: d.deal_price !== undefined ? d.deal_price : (d.current_price || 0),
+                        discount_percent: d.discount_pct !== undefined ? d.discount_pct : (d.discount_percent || 0),
+                        drop_percent: d.drop_pct !== undefined ? d.drop_pct : (d.drop_percent || 0),
+                        affiliate_url: d.affiliate_url || d.product_url
+                    }));
+                    dropsState.totalPages = parsed.total_pages || 1;
+                    dropsState.itemsMap = {};
+                    dropsState.items.forEach(d => { dropsState.itemsMap[d.id] = d; });
+                    hasInitialData = true;
+                }
+            } catch (e) {}
+        }
+
+        if (!hasInitialData) {
+            loadPriceDrops();
+        } else {
+            if (window.lucide) lucide.createIcons();
+            if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+        }
+        startDropsAutoRefresh();
+    });
+
+    window.addEventListener('budgetby:syncRateChanged', () => {
+        startDropsAutoRefresh();
+    });
+
+    function showSkeletonCards(count = 8) {
+        const grid = document.getElementById('dropsGrid');
+        if (!grid) return;
+        grid.innerHTML = Array(count).fill(0).map(() => createSkeletonCardHtml('w-full')).join('');
+        grid.classList.remove('opacity-50', 'pointer-events-none');
+    }
+
+    async function loadPriceDrops(isBackground = false) {
+        if (isBackground && document.hidden) return;
+        const grid = document.getElementById('dropsGrid');
+        if (!isBackground) {
+            if (typeof showPageProgress === 'function') showPageProgress();
+            if (grid) {
+                if (dropsState.items && dropsState.items.length > 0) {
+                    grid.classList.add('opacity-50', 'pointer-events-none');
+                } else {
+                    showSkeletonCards(8);
+                }
+            }
+        }
+
+        try {
+            const params = new URLSearchParams({
+                page: dropsState.page,
+                limit: dropsState.limit,
+                min_drop_pct: dropsState.minDrop,
+                sort_by: dropsState.sortBy
+            });
+            if (dropsState.platform) params.append('platform', dropsState.platform);
+
+            const res = await fetch(`/api/public/price-drops?${params.toString()}`);
+            const data = await res.json();
+
+            dropsState.items = (data.drops || data.items || []).map(d => ({
+                ...d,
+                id: d.product_id || d.deal_id,
+                current_price: d.deal_price !== undefined ? d.deal_price : (d.current_price || 0),
+                discount_percent: d.discount_pct !== undefined ? d.discount_pct : (d.discount_percent || 0),
+                drop_percent: d.drop_pct !== undefined ? d.drop_pct : (d.drop_percent || 0),
+                affiliate_url: d.affiliate_url || d.product_url
+            }));
+            dropsState.totalPages = data.total_pages || 1;
+
+            const totalMatches = data.total_drops_24h !== undefined ? data.total_drops_24h : (data.total_matches !== undefined ? data.total_matches : (data.total || dropsState.items.length));
+            const countEl = document.getElementById('statDropsTotal');
+            if (countEl) countEl.innerText = Number(totalMatches).toLocaleString('en-IN');
+            const pageEl = document.getElementById('dropsCurrentPage');
+            if (pageEl) pageEl.innerText = data.page || 1;
+            const totalPageEl = document.getElementById('dropsTotalPages');
+            if (totalPageEl) totalPageEl.innerText = dropsState.totalPages;
+
+            const prevBtn = document.getElementById('dropsPrevBtn');
+            if (prevBtn) prevBtn.disabled = (dropsState.page <= 1);
+            const nextBtn = document.getElementById('dropsNextBtn');
+            if (nextBtn) nextBtn.disabled = (dropsState.page >= dropsState.totalPages);
+
+                        if (isBackground && data.drops && data.drops.length > 0) {
+                const firstId = String(data.drops[0].product_id || data.drops[0].deal_id);
+                if (window._lastFirstDropId && window._lastFirstDropId !== firstId) {
+                    if (typeof playDealChime === 'function') playDealChime();
+                    if (typeof showDealNotification === 'function') {
+                        showDealNotification('⚡ New 24-hour price cuts just dropped!');
+                    }
+                }
+                window._lastFirstDropId = firstId;
+            } else if (data.drops && data.drops.length > 0) {
+                window._lastFirstDropId = String(data.drops[0].product_id || data.drops[0].deal_id);
+            }
+
+            renderDropsCards(dropsState.items);
+        } catch (err) {
+            if (grid && (!dropsState.items || dropsState.items.length === 0)) {
+                grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Failed to load price drops. Please refresh.</div>';
+            }
+        } finally {
+            if (typeof hidePageProgress === 'function') hidePageProgress();
+            if (grid) {
+                grid.classList.remove('opacity-50', 'pointer-events-none');
+            }
+        }
+    }
+
+    function renderDropsCards(items) {
+        const grid = document.getElementById('dropsGrid');
+        if (items.length === 0) {
+            grid.innerHTML = `<div class="col-span-full py-16 text-center text-xs text-slate-500">No active price drops found with current filters.</div>`;
+            return;
+        }
+
+        dropsState.itemsMap = {};
+        const seenPids = new Set();
+        const seenLinks = new Set();
+        const uniqueItems = [];
+
+        items.forEach(d => {
+            const pid = d.product_id || d.id;
+            const link = (d.affiliate_url || d.product_url || '').split('?')[0].toLowerCase();
+            if (seenPids.has(pid) || (link && seenLinks.has(link))) return;
+            seenPids.add(pid);
+            if (link) seenLinks.add(link);
+            dropsState.itemsMap[d.id] = d;
+            uniqueItems.push(d);
+        });
+
+        grid.innerHTML = uniqueItems.map(deal => createProductCardHtml(deal, { theme: 'drops', showCheckPrice: true })).join('');
+
+        if (window.lucide) lucide.createIcons();
+        if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+    }
+
+    function setDropFilter(pct) {
+        dropsState.minDrop = pct;
+        dropsState.page = 1;
+        document.querySelectorAll('.drop-pill').forEach(btn => {
+            btn.classList.remove('bg-rose-600', 'text-white', 'shadow-sm');
+            btn.classList.add('bg-slate-100', 'text-slate-700');
+        });
+        const activeBtn = document.getElementById(`dropChip${pct}`);
+        if (activeBtn) {
+            activeBtn.classList.remove('bg-slate-100', 'text-slate-700');
+            activeBtn.classList.add('bg-rose-600', 'text-white', 'shadow-sm');
+        }
+        try {
+            const url = new URL(window.location);
+            if (pct > 0) {
+                url.searchParams.set('min_drop_pct', pct);
+            } else {
+                url.searchParams.delete('min_drop_pct');
+            }
+            url.searchParams.set('page', '1');
+            window.history.pushState(dropsState, '', url);
+        } catch (e) {}
+        loadPriceDrops();
+    }
+
+    function onDropsStoreChange(val) {
+        dropsState.platform = val;
+        dropsState.page = 1;
+        try {
+            const url = new URL(window.location);
+            if (val) url.searchParams.set('platform', val);
+            else url.searchParams.delete('platform');
+            url.searchParams.set('page', '1');
+            window.history.pushState(dropsState, '', url);
+        } catch (e) {}
+        loadPriceDrops();
+    }
+
+    function onDropsSortChange(val) {
+        dropsState.sortBy = val;
+        dropsState.page = 1;
+        try {
+            const url = new URL(window.location);
+            if (val) url.searchParams.set('sort_by', val);
+            else url.searchParams.delete('sort_by');
+            url.searchParams.set('page', '1');
+            window.history.pushState(dropsState, '', url);
+        } catch (e) {}
+        loadPriceDrops();
+    }
+
+    function changeDropsPage(delta) {
+        dropsState.page = Math.max(1, dropsState.page + delta);
+        try {
+            const url = new URL(window.location);
+            url.searchParams.set('page', String(dropsState.page));
+            window.history.pushState(dropsState, '', url);
+        } catch (e) {}
+        window.scrollTo({ top: 150, behavior: 'smooth' });
+        loadPriceDrops();
+    }
+
+    function handleDropsCardWatchlist(btn, id) {
+        const deal = dropsState.itemsMap[id];
+        if (deal) {
+            toggleWatchlist(deal);
+            const icon = btn.querySelector('svg');
+            if (icon) {
+                if (isInWatchlist(deal.id)) {
+                    icon.classList.add('fill-rose-500', 'text-rose-500');
+                } else {
+                    icon.classList.remove('fill-rose-500', 'text-rose-500');
+                }
+            }
+        }
+    }
+
+    function handleDropsCardShare(id) {
+        const deal = dropsState.itemsMap[id];
+        if (deal) openShareModal(deal);
+    }
+
+    window.setDropFilter = setDropFilter;
+    window.onDropsStoreChange = onDropsStoreChange;
+    window.onDropsSortChange = onDropsSortChange;
+    window.changeDropsPage = changeDropsPage;
+    window.handleDropsCardWatchlist = handleDropsCardWatchlist;
+    window.handleDropsCardShare = handleDropsCardShare;
+</script>
+{% endblock %}

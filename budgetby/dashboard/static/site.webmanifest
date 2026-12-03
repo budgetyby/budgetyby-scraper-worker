@@ -1,0 +1,20 @@
+{
+  "name": "BudgetyBy — Price Tracker & Deal Discovery",
+  "short_name": "BudgetyBy",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b142a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/static/logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

@@ -1,0 +1,148 @@
+{% set cp = (deal.current_price or deal.deal_price or deal.posted_price or 0)|round_int %}
+{% set mrp = (deal.mrp or deal.posted_mrp or 0)|round_int %}
+{% set has_discount = mrp > cp %}
+{% set discount_pct = ((((mrp - cp) / mrp) * 100)|round_int) if (has_discount and mrp > 0) else ((deal.discount_pct or deal.discount_percent or deal.savings_pct or 0)|round_int) %}
+{% set drop_pct = (deal.drop_pct or deal.drop_percent or 0)|round_int %}
+{% set savings = (mrp - cp) if has_discount else ((deal.savings_amount or 0)|round_int) %}
+{% set platform = (deal.platform or 'store')|lower %}
+{% set pid = deal.product_id or deal.id or 0 %}
+{% set is_short = deal.affiliate_url and ('fktr.in' in deal.affiliate_url or 'myntr.it' in deal.affiliate_url or 'ajiio.in' in deal.affiliate_url or 'clnk.in' in deal.affiliate_url or 'ekaro.in' in deal.affiliate_url or 'amzn.to' in deal.affiliate_url or 'dealpulse21-21' in deal.affiliate_url) %}
+{% set buy_url = deal.affiliate_url if is_short else (('/api/deal/redirect/' ~ pid) if (pid and pid > 0) else (deal.affiliate_url or '')) %}
+{% set rating = deal.rating or 0 %}
+{% set reviews = deal.review_count or 0 %}
+{% set is_atl = deal.is_atl or (deal.all_time_low and cp <= (deal.all_time_low * 1.02)) %}
+{% set in_stock = deal.in_stock is not sameas false %}
+{% set deal_url = ('/deal/' ~ pid) if (pid and pid > 0) else (buy_url if buy_url else '#') %}
+{% set theme = card_theme|default('default') %}
+{% set border_hover = 'hover:border-emerald-300' %}
+{% set cta_bg = 'bg-emerald-600 hover:bg-emerald-700 shadow-sm' %}
+
+<div data-deal-id="{{ pid }}" 
+     data-deal-price="{{ cp }}" 
+     data-deal-mrp="{{ mrp }}"
+     data-deal-title="{{ (deal.title or '')|replace('"', '&quot;') }}" 
+     data-deal-url="{{ buy_url }}" 
+     data-deal-platform="{{ platform }}"
+     class="cv-auto bg-white border border-slate-200/80 {{ border_hover }} rounded-2xl p-2.5 sm:p-3.5 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-lg hover:-translate-y-1 group relative {% if not in_stock %}opacity-65 grayscale{% endif %}">
+    {% if not in_stock %}
+    <div class="absolute inset-0 bg-white/45 z-20 rounded-2xl pointer-events-none flex items-center justify-center">
+        <span class="bg-slate-900 text-white px-3 py-1 rounded-full font-black tracking-widest text-[10px] uppercase shadow-xl border border-white">Out of Stock</span>
+    </div>
+    {% endif %}
+    <div>
+        <!-- Store Badge & Single Clean Deal Status Tag -->
+        <div class="flex items-center justify-between gap-1 mb-2 min-w-0">
+            <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider truncate {{ platform|store_badge }}">
+                {{ platform|store_name }}
+            </span>
+            {% if theme == 'drops' and drop_pct > 0 %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200/90 whitespace-nowrap">
+                <span>⚡</span> Price Drop
+            </span>
+            {% elif theme == 'atl' or is_atl %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-extrabold bg-amber-50 text-amber-900 border border-amber-200/90 whitespace-nowrap">
+                <span>👑</span> Lowest Ever
+            </span>
+            {% elif discount_pct >= 60 %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200/90 whitespace-nowrap">
+                <span>🔥</span> Hot Deal
+            </span>
+            {% elif deal.badge == 'PRICE DROP' or deal.badge == 'PRICE_DROP' or drop_pct >= 10 %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/90 whitespace-nowrap">
+                <span>⚡</span> Price Drop
+            </span>
+            {% else %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-semibold bg-slate-50 text-slate-600 border border-slate-200 whitespace-nowrap">
+                <span>✓</span> Verified
+            </span>
+            {% endif %}
+        </div>
+
+        <!-- Product Image Area (Always clickable to Price History) -->
+        <div class="relative w-full h-32 sm:h-44 rounded-xl bg-gradient-to-b from-slate-50/80 to-white p-2 flex items-center justify-center overflow-hidden border border-slate-100">
+            {% if discount_pct and discount_pct > 0 %}
+            <span class="absolute top-2 left-2 z-10 px-2 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-black bg-rose-600 text-white shadow-sm tabular-nums">
+                {{ discount_pct }}% OFF
+            </span>
+            {% endif %}
+            <a href="{{ deal_url }}" class="w-full h-full flex items-center justify-center">
+                <img src="{{ deal.image_url or '/static/placeholder.svg' }}" 
+                     alt="{{ deal.title or 'Product Deal' }}" 
+                     referrerpolicy="no-referrer"
+                     class="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                     loading="{{ 'eager' if eager_img|default(false) else 'lazy' }}"
+                     {% if eager_img|default(false) %}fetchpriority="high"{% endif %}
+                     decoding="async"
+                     onload="if(this.naturalWidth<=2 && !this.dataset.fb){this.dataset.fb='1';this.src='/static/placeholder.svg';}"
+                     onerror="this.onerror=null;this.src='/static/placeholder.svg'" />
+            </a>
+
+            <!-- Top Right Action Strip: WhatsApp Share + Watchlist Heart -->
+            <div class="absolute top-2 right-2 flex items-center gap-1 z-10">
+                <button type="button"
+                        onclick="event.stopPropagation(); shareDealWhatsApp('{{ (deal.title or '')|replace("'", "\\'")|replace('"', '&quot;') }}', '{{ cp }}', '{{ buy_url }}', '{{ platform|store_name }}')"
+                        class="p-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 text-slate-400 hover:text-emerald-600 hover:border-emerald-200 hover:scale-110 active:scale-95 transition shadow-xs" 
+                        title="Share on WhatsApp">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><use href="#ic-wa"/></svg>
+                </button>
+                <button type="button"
+                        onclick="event.stopPropagation(); handleHomeWatchlist(this, {{ pid }})" 
+                        class="p-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 text-slate-400 hover:text-rose-500 hover:border-rose-200 hover:scale-110 active:scale-95 transition shadow-xs" 
+                        title="Save to Watchlist">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Ratings Row -->
+        <div class="mt-2 flex items-center justify-between gap-1 text-[10px] sm:text-[11px] text-slate-500">
+            {% if rating and rating > 0 %}
+            <span class="inline-flex items-center gap-1 font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/70">
+                <span class="text-amber-500">★</span> {{ "%.1f"|format(rating) }}{% if reviews and reviews > 0 %} <span class="text-slate-400 font-medium">({{ reviews|format_num }})</span>{% endif %}
+            </span>
+            {% else %}
+            <span class="text-slate-400 text-[10px] font-medium flex items-center gap-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Live Deal
+            </span>
+            {% endif %}
+        </div>
+
+        <!-- Title (Always links to /deal/{pid} Price History; fixed min-height keeps card grid aligned) -->
+        <div class="mt-1.5 min-h-[2.25rem] sm:min-h-[2.5rem]">
+            <a href="{{ deal_url }}" 
+               class="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-emerald-700 line-clamp-2 break-words transition leading-snug tracking-tight" 
+               title="{{ deal.title or '' }}">
+                {{ deal.title or '' }}
+            </a>
+        </div>
+    </div>
+
+    <!-- Price & Purchase Action -->
+    <div class="mt-2.5 sm:mt-3 pt-2 sm:pt-2.5 border-t border-slate-100">
+        <!-- Main Price Display + Inline Savings -->
+        <div class="flex items-baseline justify-between gap-1.5 mb-2.5 flex-wrap">
+            <div class="flex items-baseline gap-1.5 flex-wrap">
+                <span class="text-base sm:text-xl font-black text-slate-900 tracking-tight tabular-nums">{{ cp|format_inr }}</span>
+                {% if has_discount and mrp > cp %}
+                <span class="text-[11px] sm:text-xs text-slate-400 line-through font-medium tabular-nums">{{ mrp|format_inr }}</span>
+                {% endif %}
+            </div>
+            {% if savings > 0 %}
+            <span class="text-[11px] font-extrabold text-emerald-700 tabular-nums shrink-0">Save {{ savings|format_inr }}</span>
+            {% endif %}
+        </div>
+
+        <!-- Buy CTA Button -->
+        {% if buy_url %}
+        <a href="{{ buy_url }}" target="_blank" rel="noopener noreferrer" 
+           class="w-full py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl {{ cta_bg }} active:scale-[0.98] text-white font-extrabold text-[11px] sm:text-sm flex items-center justify-center gap-1.5 transition duration-150 whitespace-nowrap">
+            <span>Shop on {{ platform|store_name }}</span>
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+        {% else %}
+        <div class="w-full py-2 sm:py-2.5 px-3 rounded-xl bg-slate-100 text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed">
+            <span>Price Tracked on {{ platform|store_name }}</span>
+        </div>
+        {% endif %}
+    </div>
+</div>

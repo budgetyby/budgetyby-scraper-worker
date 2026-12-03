@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth overflow-x-hidden">
+<head>
+    <meta charset="UTF-8">
+    <!-- Favicon & App Icons -->
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="/static/logo-192.png">
+    <link rel="shortcut icon" href="/static/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+    <link rel="manifest" href="/static/site.webmanifest">
+    <meta name="theme-color" content="#0f172a">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}BudgetBy — Deals & Price Drops | Amazon, Flipkart & More{% endblock %}</title>
+    <meta name="description" content="{% block description %}Discover live deals, 24-hour price drops, and promotional discounts across Amazon, Flipkart, Myntra, Ajio, and Nykaa. Filtered against 30, 60 & 120-day median and minimum price baselines.{% endblock %}">
+    <meta property="og:title" content="BudgetBy — India's Independent Price Tracker & Deal Discovery">
+    <meta property="og:description" content="Real price drops & live deals across India's top online stores.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://budgetby.in{{ request.url.path if request else '/' }}">
+    <meta property="og:site_name" content="BudgetBy">
+    <meta property="og:image" content="/static/og-banner.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@BudgetBy_in">
+    <meta name="twitter:title" content="BudgetBy — Deals & Price Drops">
+    <meta name="twitter:description" content="Real price drops & live deals across India's top online stores.">
+    <meta name="twitter:image" content="/static/og-banner.png">
+    <link rel="canonical" href="https://budgetby.in{{ request.url.path if request else '/' }}">
+
+    <!-- DNS Prefetch & Preconnect for High-Speed Asset Delivery -->
+    <link rel="dns-prefetch" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="dns-prefetch" href="https://fonts.gstatic.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="dns-prefetch" href="https://images.unsplash.com">
+    <link rel="preconnect" href="https://images.unsplash.com" crossorigin>
+    <link rel="dns-prefetch" href="https://m.media-amazon.com">
+    <link rel="preconnect" href="https://m.media-amazon.com" crossorigin>
+    <link rel="dns-prefetch" href="https://rukminim2.flixcart.com">
+    <link rel="preconnect" href="https://rukminim2.flixcart.com" crossorigin>
+    <link rel="preconnect" href="https://assets.myntassets.com" crossorigin>
+    <link rel="preconnect" href="https://images-static.nykaa.com" crossorigin>
+    <link rel="preconnect" href="https://assets.ajio.com" crossorigin>
+
+    <!-- Google Fonts: Plus Jakarta Sans for clean e-commerce typography (non-blocking preload) -->
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript>
+        <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+    </noscript>
+
+    <!-- Tailwind CSS (Pre-compiled Production CSS - Instant zero-delay render) -->
+    <link rel="stylesheet" href="/static/tailwind.min.css">
+
+    <style>
+        /* Custom scrollbars */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+
+        /* Performance boost: Offscreen content rendering optimization */
+        .cv-auto {
+            content-visibility: auto;
+            contain-intrinsic-size: 0 420px;
+        }
+
+        /* Prevent Layout Shifts and FOUC */
+        body {
+            font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #f8fafc;
+            color: #0f172a;
+        }
+
+        /* ── Ultra-Smooth Shimmer Wave Animation for Progressive Loading ── */
+        @keyframes shimmerWave {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(100%); }
+        }
+        .shimmer-box {
+            position: relative;
+            overflow: hidden;
+            background-color: #f1f5f9;
+        }
+        .shimmer-box::after {
+            position: absolute;
+            top: 0; right: 0; bottom: 0; left: 0;
+            transform: translateX(-100%);
+            background-image: linear-gradient(
+                90deg,
+                rgba(255, 255, 255, 0) 0,
+                rgba(255, 255, 255, 0.6) 20%,
+                rgba(255, 255, 255, 0.8) 60%,
+                rgba(255, 255, 255, 0)
+            );
+            animation: shimmerWave 1.6s infinite;
+            content: '';
+        }
+
+        /* ── Progressive Card Fade-In Entrance Animation ── */
+        @keyframes cardFadeIn {
+            0% {
+                opacity: 0;
+                transform: translateY(8px);
+            }
+            100% {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        .animate-card-in {
+            animation: cardFadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        /* Skeleton Card Base */
+        .skeleton-card {
+            border: 1px solid rgba(226, 232, 240, 0.9);
+            background: #ffffff;
+            border-radius: 1rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+        }
+    </style>
+    {% block extra_head %}{% endblock %}
+</head>
+<body style="background-color: #e6f1fd;" class="text-slate-900 font-sans min-h-screen flex flex-col selection:bg-emerald-600 selection:text-white antialiased overflow-x-hidden">
+
+    <!-- ── Top Loading Progress Bar ──────────────────────────────────────── -->
+    <div id="pageProgressBar" class="fixed top-0 left-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-500 to-slate-900 z-50 transition-all duration-300 pointer-events-none opacity-0 w-0"></div>
+
+    <!-- ── Main Navigation Bar ──────────────────────────────────────────── -->
+    <header class="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 shadow-md transition-all duration-200">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2.5 sm:gap-x-3 lg:gap-x-4 gap-y-2">
+            
+            <!-- Brand Logo (Order 1) -->
+            <div class="order-1 flex items-center shrink-0">
+                <a href="/" class="flex items-center gap-2 group">
+                    <img src="/static/logo-192.png" alt="BudgetyBy Logo" width="40" height="40" class="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover shadow-md ring-1 ring-slate-700 group-hover:scale-105 transition shrink-0">
+                    <div class="leading-tight">
+                        <span class="text-lg sm:text-xl font-black tracking-tight text-white whitespace-nowrap">BudgetBy</span>
+                        <p class="hidden 2xl:block text-[10px] text-slate-400 font-medium -mt-0.5 whitespace-nowrap">India's Smartest Price Tracker</p>
+                    </div>
+                </a>
+            </div>
+
+            <!-- Primary Navigation Links (Desktop lg+, Order 2, strictly single-line) -->
+            <nav class="hidden lg:flex order-2 items-center gap-0.5 xl:gap-1 text-xs font-bold whitespace-nowrap shrink-0" aria-label="Main Navigation">
+                <a href="/deals" class="px-2.5 xl:px-3 py-1.5 rounded-xl {% if active_page == 'deals' %}bg-slate-800 text-emerald-300{% else %}text-slate-200 hover:text-white hover:bg-slate-800{% endif %} transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+                    <span>All Deals</span>
+                </a>
+                <a href="/drops" class="px-2.5 xl:px-3 py-1.5 rounded-xl {% if active_page == 'drops' %}bg-slate-800 text-rose-300{% else %}text-slate-200 hover:text-white hover:bg-slate-800{% endif %} transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <svg class="w-4 h-4 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
+                    <span>Price Drops</span>
+                    <span class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-extrabold leading-none tracking-tight">HOT</span>
+                </a>
+                <a href="/all-time-lows" class="px-2.5 xl:px-3 py-1.5 rounded-xl {% if active_page == 'atl' %}bg-slate-800 text-amber-300{% else %}text-slate-200 hover:text-white hover:bg-slate-800{% endif %} transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <svg class="w-4 h-4 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>
+                    <span>All-Time Lows</span>
+                    <span class="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black leading-none tracking-tight">ATL</span>
+                </a>
+                <a href="/stores" class="px-2.5 xl:px-3 py-1.5 rounded-xl {% if active_page == 'stores' %}bg-slate-800 text-emerald-300{% else %}text-slate-200 hover:text-white hover:bg-slate-800{% endif %} transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/><path d="M2 7h20"/></svg>
+                    <span>Stores</span>
+                </a>
+            </nav>
+
+            <!-- Global Search Form & Autocomplete Dropdown (Row 2 on mobile, inline on sm+) -->
+            <div id="globalSearchContainer" class="order-3 sm:order-2 lg:order-3 basis-full sm:basis-auto sm:flex-1 min-w-0 max-w-xl relative">
+                <form action="/deals" method="GET" id="globalSearchForm" class="relative w-full" autocomplete="off">
+                    <div class="relative flex items-center">
+                        <svg class="w-4 h-4 text-slate-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                        <input 
+                            type="text" 
+                            name="search"
+                            id="globalSearchInput"
+                            value="{{ current_search or '' }}"
+                            placeholder="Search products, brands or 'shoes under 999'..." 
+                            autocomplete="off"
+                            spellcheck="false"
+                            class="w-full pl-9 sm:pl-10 pr-12 sm:pr-14 py-2 bg-white hover:bg-slate-50 focus:bg-white border border-slate-700 focus:border-emerald-500 rounded-xl text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 transition shadow-inner"
+                        />
+                        <!-- Right Controls inside input -->
+                        <div class="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                            <button type="button" id="globalSearchClearBtn" class="hidden text-slate-400 hover:text-slate-700 p-1 rounded-md hover:bg-slate-200 transition" title="Clear search">
+                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                            </button>
+                            <kbd class="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-200/80 border border-slate-300 rounded pointer-events-none">/</kbd>
+                        </div>
+                    </div>
+                </form>
+
+                <!-- Search Suggestions Autocomplete Panel -->
+                <div id="searchSuggestionsDropdown" class="hidden absolute top-full left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-2xl z-50 overflow-hidden text-xs">
+                    <div id="searchSuggestionsList" class="max-h-80 overflow-y-auto custom-scrollbar divide-y divide-slate-100">
+                        <!-- Populated by JS dynamically -->
+                    </div>
+                    <div class="p-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                        <span class="flex items-center gap-1">
+                            <span>Press</span> <kbd class="px-1 py-0.5 bg-slate-200 text-slate-700 rounded text-[10px] font-mono">Enter</kbd> <span>to search all deals</span>
+                        </span>
+                        <span class="text-[10px] text-emerald-700 font-bold">Direct Store Links</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Utilities: About & Help, Saved Watchlist, Mobile Menu Toggle (Order 2 on mobile, Order 4 on desktop) -->
+            <div class="order-2 sm:order-3 lg:order-4 flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <!-- About & Methodology / Contact Link -->
+                <a 
+                    href="/about" 
+                    class="hidden sm:flex px-2.5 xl:px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-bold items-center gap-1.5 transition whitespace-nowrap" 
+                    title="About BudgetBy & Contact Support"
+                    aria-label="About BudgetBy and Help"
+                >
+                    <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+                    <span class="hidden xl:inline">About &amp; Help</span>
+                </a>
+
+                <!-- Watchlist / Saved Deals Button -->
+                <button 
+                    id="watchlistOpenBtn" 
+                    onclick="openWatchlistDrawer()" 
+                    class="relative px-2.5 py-2 sm:px-3 sm:py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition shrink-0" 
+                    title="Saved Deals Watchlist"
+                    aria-label="View Saved Deals Watchlist"
+                >
+                    <svg class="w-4 h-4 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                    <span class="hidden sm:inline">Saved</span>
+                    <span id="watchlistCountBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-500 text-white leading-none">0</span>
+                </button>
+
+                <!-- Mobile Hamburger Toggle -->
+                <button 
+                    id="mobileMenuToggleBtn" 
+                    onclick="toggleMobileMenu()" 
+                    class="lg:hidden p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs transition shrink-0" 
+                    aria-label="Toggle Navigation Menu"
+                >
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+                </button>
+            </div>
+
+        </div>
+
+        <!-- Mobile Navigation Drawer Accordion -->
+        <nav id="mobileNavDrawer" class="hidden lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1 shadow-lg" aria-label="Mobile Navigation">
+            <a href="/deals" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-indigo-600 hover:bg-slate-50 text-xs font-bold transition">
+                <i data-lucide="tag" class="w-4 h-4 text-indigo-600"></i>
+                <span>All Deals & Filter Engine</span>
+            </a>
+            <a href="/drops" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-rose-600 hover:bg-slate-50 text-xs font-bold transition">
+                <i data-lucide="trending-down" class="w-4 h-4 text-rose-600"></i>
+                <span>24h Price Drops Hub</span>
+            </a>
+            <a href="/all-time-lows" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-amber-600 hover:bg-slate-50 text-xs font-bold transition">
+                <i data-lucide="award" class="w-4 h-4 text-amber-600"></i>
+                <span>All-Time Lows Showcase</span>
+            </a>
+            <a href="/stores" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-indigo-600 hover:bg-slate-50 text-xs font-bold transition">
+                <i data-lucide="store" class="w-4 h-4 text-indigo-600"></i>
+                <span>Stores Directory (Amazon, Flipkart, Myntra, Ajio, Nykaa)</span>
+            </a>
+            <a href="/about" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-indigo-600 hover:bg-slate-50 text-xs font-bold transition">
+                <i data-lucide="help-circle" class="w-4 h-4 text-indigo-600"></i>
+                <span>About BudgetBy & Contact Us</span>
+            </a>
+            <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 px-2">
+                <span class="font-semibold text-slate-600">Continuous Channel Sync</span>
+                <a href="https://t.me/DealPulse_Deals" target="_blank" rel="noopener noreferrer" class="text-indigo-600 font-bold">Telegram Alerts ↗</a>
+            </div>
+        </nav>
+    </header>
+
+    <!-- ── E-Commerce Category Aisle & Mega Shopping Bar ────────────────────────── -->
+    <nav class="relative bg-white border-b border-slate-200/90 shadow-[0_2px_4px_rgba(0,0,0,0.02)] z-30 transition-all" aria-label="Product Category Aisles">
+        <div class="max-w-7xl mx-auto px-2 sm:px-4 lg:px-8 relative">
+            <!-- Left Fade + Desktop Scroll Chevron -->
+            <div id="catAisleLeftFade" class="hidden md:flex items-center absolute left-2 top-0 bottom-0 z-20 pointer-events-none opacity-0 transition-opacity duration-200 pl-1 pr-6 bg-gradient-to-r from-white via-white/95 to-transparent">
+                <button type="button" onclick="scrollCategoryAisle(-340)" aria-label="Scroll categories left" class="pointer-events-auto w-7 h-7 rounded-full bg-white border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:text-indigo-600 hover:border-indigo-300 transition active:scale-95">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                </button>
+            </div>
+
+            <div id="categoryAisleRow" class="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar py-2 text-xs font-bold whitespace-nowrap scroll-smooth pr-6 md:pr-8">
+                
+                <!-- Mobile All Categories Expand Button -->
+                <button onclick="openMobileCategoryDrawer()" class="lg:hidden px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-black flex items-center gap-1.5 shrink-0 shadow-sm shadow-indigo-600/20 active:scale-95 transition">
+                    <i data-lucide="grid" class="w-3.5 h-3.5"></i>
+                    <span>All Categories</span>
+                </button>
+
+                {% for c_key, c_val in categories_taxonomy.items() %}
+                <div class="relative cat-dropdown-group shrink-0">
+                    <a href="/deals?category={{ c_key }}" class="cat-trigger px-2.5 sm:px-3 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 hover:text-indigo-600 transition flex items-center gap-1.5 {% if current_category == c_key %}bg-indigo-50 text-indigo-700 border border-indigo-200{% endif %}">
+                        <span class="text-sm">{{ c_val.icon }}</span>
+                        <span>{{ c_val.name.split(' ')[0] }}</span>
+                        {% if c_val.subcategories %}
+                        <i data-lucide="chevron-down" class="w-3 h-3 text-slate-400 group-hover:rotate-180 transition-transform"></i>
+                        {% endif %}
+                    </a>
+                    {% if c_val.subcategories %}
+                    <div class="cat-dropdown-menu hidden pt-1 z-[99999] min-w-[210px]">
+                        <div class="bg-white border border-slate-200 rounded-2xl shadow-xl p-2 text-xs space-y-1">
+                            <a href="/deals?category={{ c_key }}" class="cat-trigger block px-3 py-2 rounded-xl font-extrabold text-indigo-700 bg-indigo-50 hover:bg-indigo-100">All {{ c_val.name }} ➔</a>
+                            {% for sub_k, sub_v in c_val.subcategories.items() %}
+                            <a href="/deals?category={{ c_key }}&sub={{ sub_k }}" class="cat-trigger block px-3 py-1.5 rounded-xl text-slate-700 hover:bg-slate-100">{{ sub_v.icon or '•' }} {{ sub_v.name }}</a>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endif %}
+                </div>
+                {% endfor %}
+
+                <!-- Shop by Store Link -->
+                <a href="/stores" class="px-2.5 sm:px-3 py-1.5 rounded-xl hover:bg-slate-100 text-slate-700 hover:text-slate-900 transition flex items-center gap-1.5 shrink-0">
+                    <span>🏪</span>
+                    <span>Stores</span>
+                </a>
+            </div>
+
+            <!-- Right Fade + Desktop Scroll Chevron -->
+            <div id="catAisleRightFade" class="hidden md:flex items-center absolute right-2 top-0 bottom-0 z-20 pointer-events-none transition-opacity duration-200 pr-1 pl-6 bg-gradient-to-l from-white via-white/95 to-transparent">
+                <button type="button" onclick="scrollCategoryAisle(340)" aria-label="Scroll categories right" class="pointer-events-auto w-7 h-7 rounded-full bg-white border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:text-indigo-600 hover:border-indigo-300 transition active:scale-95">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <!-- ── Main Content Area ────────────────────────────────────────────── -->
+    <div class="flex-1 w-full min-w-0 max-w-full">
+        {% block content %}{% endblock %}
+    </div>
+
+    <!-- ── High-Trust Consumer Footer ───────────────────────────────────── -->
+    <footer class="mt-auto bg-slate-900 text-slate-300 border-t border-slate-800 text-xs">
+        
+        <!-- Trust Pillars & Quick Jump Banner -->
+        <div class="border-b border-slate-800 bg-slate-950/60">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                <!-- Merged Value Headline + Quick Jump Row -->
+                <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 mb-5 border-b border-slate-800/80">
+                    <div class="min-w-0">
+                        <h2 class="text-base sm:text-lg font-black text-white tracking-tight">Discover Real Price Drops &amp; Historic Lows in India</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">New price drops every 30 seconds — verified against 120-day historical prices before you buy.</p>
+                    </div>
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0 hidden sm:inline">Quick Jump:</span>
+                        <a href="/drops" class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-[11px] font-bold transition flex items-center gap-1">
+                            <span>⚡</span><span>24h Price Drops</span>
+                        </a>
+                        <a href="/all-time-lows" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[11px] font-bold transition flex items-center gap-1">
+                            <span>👑</span><span>All-Time Lows</span>
+                        </a>
+                        <a href="/deals?max_price=499" class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:border-emerald-500/50 text-[11px] font-bold transition flex items-center gap-1">
+                            <span>🏷️</span><span>Under ₹499</span>
+                        </a>
+                        <a href="/deals?max_price=999" class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:border-emerald-500/50 text-[11px] font-bold transition flex items-center gap-1">
+                            <span>💎</span><span>Under ₹999</span>
+                        </a>
+                    </div>
+                </div>
+
+                <!-- 4 Trust Pillars -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                
+                <!-- Pillar 1 -->
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                        <i data-lucide="shield-check" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-white text-xs sm:text-sm">30, 60 &amp; 120-Day Baseline Audit</h3>
+                        <p class="text-slate-400 text-[11px] sm:text-xs mt-0.5 leading-relaxed">
+                            Every drop is checked against 30, 60 &amp; 120-day rolling medians to filter out fake MRP markups.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Pillar 2 -->
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                        <i data-lucide="external-link" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-white text-xs sm:text-sm">Direct Store Checkout</h3>
+                        <p class="text-slate-400 text-[11px] sm:text-xs mt-0.5 leading-relaxed">
+                            Zero middlemen. You checkout directly on official Amazon, Flipkart, Myntra, Ajio &amp; Nykaa sites.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Pillar 3 -->
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                        <i data-lucide="database" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-white text-xs sm:text-sm">100k+ Tracked Products</h3>
+                        <p class="text-slate-400 text-[11px] sm:text-xs mt-0.5 leading-relaxed">
+                            Automated tracking across electronics, fashion, beauty &amp; home essentials updated continuously.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Pillar 4 -->
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
+                        <i data-lucide="lock" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-white text-xs sm:text-sm">100% Free &amp; Privacy-First</h3>
+                        <p class="text-slate-400 text-[11px] sm:text-xs mt-0.5 leading-relaxed">
+                            No account required, no login walls, no personal data collected. Save deals locally in 1 click.
+                        </p>
+                    </div>
+                </div>
+
+                </div>
+            </div>
+        </div>
+
+        <!-- Footer Main Navigation & Directory Links -->
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 grid grid-cols-1 md:grid-cols-4 gap-8">
+            
+            <!-- Column 1: Brand & Mission -->
+            <div class="md:col-span-1">
+                <div class="flex items-center gap-2.5 mb-3">
+                    <img src="/static/logo-192.png" alt="BudgetyBy Logo" width="32" height="32" class="w-8 h-8 rounded-full object-cover shadow-sm ring-1 ring-slate-700/80 shrink-0">
+                    <span class="text-base font-black text-white">BudgetBy</span>
+                </div>
+                <p class="text-slate-400 text-xs leading-relaxed">
+                    India's independent price tracker and real-time deal discovery platform. Helping shoppers beat dynamic pricing and artificial discounts since 2024.
+                </p>
+            </div>
+
+            <!-- Column 2: Deal Discovery Hubs -->
+            <div>
+                <h3 class="font-bold text-white text-xs uppercase tracking-wider mb-3">Deal Hubs</h3>
+                <ul class="space-y-2 text-slate-400 text-xs">
+                    <li><a href="/deals" class="hover:text-white transition">All Live Deals & Offers</a></li>
+                    <li><a href="/drops" class="hover:text-white transition">24-Hour Price Drops</a></li>
+                    <li><a href="/all-time-lows" class="hover:text-white transition">All-Time Lows (ATL)</a></li>
+                    <li><a href="/deals?category=electronics" class="hover:text-white transition">Electronics & Gadgets</a></li>
+                    <li><a href="/deals?category=fashion" class="hover:text-white transition">Fashion & Apparel</a></li>
+                    <li><a href="/deals?category=home" class="hover:text-white transition">Home & Kitchen Deals</a></li>
+                </ul>
+            </div>
+
+            <!-- Column 3: Store Partners -->
+            <div>
+                <h3 class="font-bold text-white text-xs uppercase tracking-wider mb-3">Partner Stores</h3>
+                <ul class="space-y-2 text-slate-400 text-xs">
+                    <li><a href="/deals?platform=amazon" class="hover:text-amber-400 transition flex items-center gap-1"><span>Amazon India Deals</span></a></li>
+                    <li><a href="/deals?platform=flipkart" class="hover:text-blue-400 transition flex items-center gap-1"><span>Flipkart Price Tracker</span></a></li>
+                    <li><a href="/deals?platform=myntra" class="hover:text-pink-400 transition flex items-center gap-1"><span>Myntra Fashion Discounts</span></a></li>
+                    <li><a href="/deals?platform=ajio" class="hover:text-yellow-400 transition flex items-center gap-1"><span>Ajio Trends & Footwear</span></a></li>
+                    <li><a href="/deals?platform=nykaa" class="hover:text-rose-400 transition flex items-center gap-1"><span>Nykaa Cosmetics & Beauty</span></a></li>
+                    <li><a href="/stores" class="hover:text-white transition font-semibold">View All 5 Stores →</a></li>
+                </ul>
+            </div>
+
+            <!-- Column 4: Telegram Alerts -->
+            <div>
+                <h3 class="font-bold text-white text-sm tracking-tight mb-2">Never Miss a Genuine Price Drop</h3>
+                <p class="text-slate-400 text-xs leading-relaxed mb-3.5">
+                    Join smart Indian shoppers getting real-time price drop notifications directly on Telegram before deals go out of stock.
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <a href="https://t.me/DealPulse_Deals" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-black text-xs transition shadow-sm">
+                        <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                        <span>Join Telegram ➔</span>
+                    </a>
+                    <a href="/about" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 transition">
+                        <i data-lucide="help-circle" class="w-3.5 h-3.5"></i>
+                        <span>About &amp; Contact Us</span>
+                    </a>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Footer Copyright Bar -->
+        <div class="border-t border-slate-800 bg-slate-950 pt-5 pb-20 lg:pb-5">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-[11px] text-slate-400">
+                <p class="leading-relaxed text-center md:text-left max-w-4xl">
+                    Product prices, availability, and promotional discounts are updated in real time and subject to merchant changes.
+                </p>
+                <div class="text-center md:text-right shrink-0">
+                    <div>© 2026 BudgetBy. All rights reserved.</div>
+                    <div class="text-[10px] text-slate-500 mt-0.5">Built for smart Indian shoppers.</div>
+                </div>
+            </div>
+        </div>
+
+    </footer>
+
+    <!-- ── Mobile Categories Vertical Drawer ─────────────────────────────── -->
+    <div id="mobileCategoryDrawerOverlay" onclick="closeMobileCategoryDrawer()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 transition-opacity duration-300 opacity-0 pointer-events-none"></div>
+    <aside id="mobileCategoryDrawer" class="fixed top-0 left-0 h-full w-full max-w-xs sm:max-w-sm bg-white border-r border-slate-200 z-50 transform -translate-x-full transition-transform duration-300 flex flex-col shadow-2xl">
+        <div class="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div class="flex items-center gap-2">
+                <i data-lucide="layout-grid" class="w-5 h-5 text-indigo-600"></i>
+                <h2 class="font-extrabold text-slate-900 text-base">All Departments (17)</h2>
+            </div>
+            <button onclick="closeMobileCategoryDrawer()" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition" aria-label="Close Categories">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-3 space-y-1.5 custom-scrollbar text-xs font-bold">
+            {% for c_key, c_val in categories_taxonomy.items() %}
+            <a href="/deals?category={{ c_key }}" class="flex items-center justify-between p-2.5 rounded-xl hover:bg-slate-100 text-slate-800 hover:text-indigo-700 transition">
+                <span class="flex items-center gap-2"><span class="text-base">{{ c_val.icon }}</span> {{ c_val.name }}</span>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
+            </a>
+            {% endfor %}
+        </div>
+
+        <div class="p-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+            <a href="/deals" class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-center transition">
+                View All Deals Feed ➔
+            </a>
+        </div>
+    </aside>
+
+    <!-- ── Watchlist / Saved Deals Slideout Drawer ──────────────────────── -->
+    <div id="watchlistDrawerOverlay" onclick="closeWatchlistDrawer()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 transition-opacity duration-300 opacity-0 pointer-events-none"></div>
+    <aside id="watchlistDrawer" class="fixed top-0 right-0 h-full w-full max-w-md bg-white border-l border-slate-200 z-50 transform translate-x-full transition-transform duration-300 flex flex-col shadow-2xl">
+        <div class="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div class="flex items-center gap-2">
+                <i data-lucide="heart" class="w-5 h-5 text-rose-500 fill-rose-500"></i>
+                <h2 class="font-extrabold text-slate-900 text-base">Saved Deals (<span id="watchlistCountHeader">0</span>)</h2>
+            </div>
+            <button onclick="closeWatchlistDrawer()" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition" aria-label="Close Watchlist">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+
+        <div id="watchlistItemsList" class="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
+            <!-- Populated via localStorage JS -->
+        </div>
+
+        <div class="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+            <button onclick="clearWatchlist()" class="text-rose-600 hover:text-rose-700 font-bold transition">Clear All</button>
+        </div>
+    </aside>
+
+    <!-- ── WhatsApp & Direct Share Modal ────────────────────────────────── -->
+    <div id="shareModalOverlay" onclick="closeShareModal()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity duration-200 opacity-0 pointer-events-none">
+        <div onclick="event.stopPropagation()" class="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-5 shadow-2xl text-slate-900">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <i data-lucide="share-2" class="w-4 h-4 text-indigo-600"></i>
+                    <span>Share This Deal</span>
+                </h3>
+                <button onclick="closeShareModal()" class="text-slate-400 hover:text-slate-700">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <div id="shareModalContent" class="mb-4 text-xs">
+                <!-- Deal preview populated dynamically -->
+            </div>
+
+            <div class="space-y-2">
+                <a id="shareWhatsAppBtn" href="#" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white font-bold text-xs flex items-center justify-center gap-2 transition shadow-md shadow-emerald-500/20">
+                    <i data-lucide="message-circle" class="w-4 h-4"></i>
+                    <span>Share to WhatsApp</span>
+                </a>
+                <button id="shareCopyLinkBtn" onclick="copyShareDealLink()" class="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 border border-slate-200 transition">
+                    <i data-lucide="copy" class="w-4 h-4"></i>
+                    <span id="shareCopyLinkText">Copy Deal Link</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    
+    <!-- ── Send Product for Review Modal ────────────────────────────────────── -->
+    <div id="reviewModalOverlay" onclick="closeReviewModal()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity duration-200 opacity-0 pointer-events-none">
+        <div onclick="event.stopPropagation()" class="bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-6 shadow-2xl text-slate-900 relative">
+            <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+                        <i data-lucide="clipboard-check" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-extrabold text-slate-900 text-base">Send Product for Review</h3>
+                        <p class="text-[11px] text-slate-500">Crowdsourced Algorithmic Price Audit</p>
+                    </div>
+                </div>
+                <button onclick="closeReviewModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <p class="text-xs text-slate-600 mb-4 leading-relaxed">
+                Did our 30, 60 & 120-day baseline algorithm miss a price drop, or has the price changed on the platform? Submit the product and our automated scrapers will immediately prioritize an algorithmic re-scan.
+            </p>
+
+            <form id="reviewModalForm" onsubmit="submitReviewForm(event)" class="space-y-3">
+                <input type="hidden" id="reviewProductId" value="">
+                
+                <div>
+                    <label for="reviewProductTitle" class="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">Product Title</label>
+                    <input type="text" id="reviewProductTitle" placeholder="e.g. Sony WH-1000XM5 Wireless Headphones" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 transition font-medium" />
+                </div>
+
+                <div>
+                    <label for="reviewProductUrl" class="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">Product URL <span class="text-rose-500">*</span></label>
+                    <input type="url" id="reviewProductUrl" required placeholder="https://www.amazon.in/dp/... or Flipkart link" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 transition font-mono" />
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="reviewObservedPrice" class="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">Observed Price (₹)</label>
+                        <input type="number" id="reviewObservedPrice" placeholder="e.g. 19999" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 transition font-mono" />
+                    </div>
+                    <div>
+                        <label for="reviewNotes" class="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">Note (Optional)</label>
+                        <input type="text" id="reviewNotes" placeholder="e.g. Lightning deal / coupon" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 transition" />
+                    </div>
+                </div>
+
+                <div id="reviewModalFeedback" class="hidden text-xs rounded-xl p-3 font-medium"></div>
+
+                <div class="flex items-center gap-2 pt-2">
+                    <button type="button" onclick="closeReviewModal()" class="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition">
+                        Cancel
+                    </button>
+                    <button type="submit" id="reviewSubmitBtn" class="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-600/20 transition">
+                        <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                        <span id="reviewSubmitBtnText">Submit for Review</span>
+                    </button>
+                </div>
+            </form>
+
+            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <span>Prefer Telegram?</span>
+                <a href="https://t.me/Deal_pulse_alert_bot" target="_blank" rel="noopener noreferrer" class="font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1">
+                    <span>Send to @Deal_pulse_alert_bot</span>
+                    <i data-lucide="external-link" class="w-3 h-3"></i>
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <!-- Shared Inline SVG Symbol Sprite (eliminates 40x duplicate 600B card SVGs) -->
+    <svg xmlns="http://www.w3.org/2000/svg" class="hidden" aria-hidden="true"><symbol id="ic-wa" viewBox="0 0 24 24" fill="currentColor"><path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981zm11.387-5.464c-.074-.124-.272-.198-.57-.347-.297-.149-1.758-.868-2.031-.967-.272-.099-.47-.149-.669.149-.198.297-.768.967-.941 1.165-.173.198-.347.223-.644.074-.297-.149-1.255-.462-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.297-.347.446-.521.151-.172.2-.296.3-.495.099-.198.05-.372-.025-.521-.075-.148-.669-1.611-.916-2.206-.242-.579-.487-.501-.669-.51l-.57-.01c-.198 0-.52.074-.792.372s-1.04 1.016-1.04 2.479 1.065 2.876 1.213 3.074c.149.198 2.095 3.2 5.076 4.487.709.306 1.263.489 1.694.626.712.226 1.36.194 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.695.248-1.29.173-1.414z"/></symbol></svg>
+
+    <!-- ── Core Client Scripts ──────────────────────────────────────────── -->
+    <script src="/static/app.js?v=7"></script>
+
+    {% block extra_scripts %}{% endblock %}
+
+    <!-- ── Mobile Sticky Bottom Navigation Bar ────────────────────────────── -->
+    <div class="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex items-center justify-around text-center shadow-[0_-4px_12px_rgba(0,0,0,0.05)]">
+        <a href="/" class="flex flex-col items-center gap-0.5 py-1 px-3 rounded-xl {% if active_page == 'home' %}text-emerald-700 font-black{% else %}text-slate-500 font-medium hover:text-slate-900{% endif %} transition">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span class="text-[10px]">Home</span>
+        </a>
+        <a href="/deals" class="flex flex-col items-center gap-0.5 py-1 px-3 rounded-xl {% if active_page == 'deals' %}text-emerald-700 font-black{% else %}text-slate-500 font-medium hover:text-slate-900{% endif %} transition">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+            <span class="text-[10px]">Deals</span>
+        </a>
+        <a href="/drops" class="flex flex-col items-center gap-0.5 py-1 px-3 rounded-xl {% if active_page == 'drops' %}text-rose-600 font-black{% else %}text-slate-500 font-medium hover:text-rose-600{% endif %} transition">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
+            <span class="text-[10px]">Drops</span>
+        </a>
+        <a href="/all-time-lows" class="flex flex-col items-center gap-0.5 py-1 px-3 rounded-xl {% if active_page == 'atl' %}text-amber-600 font-black{% else %}text-slate-500 font-medium hover:text-amber-600{% endif %} transition">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>
+            <span class="text-[10px]">ATLs</span>
+        </a>
+        <button onclick="openWatchlistDrawer()" class="flex flex-col items-center gap-0.5 py-1 px-3 rounded-xl text-slate-500 font-medium hover:text-rose-600 transition relative">
+            <svg class="w-4 h-4 text-rose-500 fill-rose-500/20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+            <span class="text-[10px]">Saved</span>
+            <span id="watchlistCountBadgeMobile" class="hidden absolute top-0.5 right-2 px-1 rounded-full text-[8px] font-extrabold bg-rose-500 text-white">0</span>
+        </button>
+    </div>
+
+    <!-- Lucide Icons: Lightweight consumer-only bundle with defer (Cached in browser) -->
+    <script src="/static/lucide-icons.min.js?v=2" defer></script>
+
+    <!-- Global Lucide Icon Initializer -->
+    <script>
+        function initializeLucideGlobal() {
+            if (window.lucide && typeof window.lucide.createIcons === 'function') {
+                window.lucide.createIcons();
+            }
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initializeLucideGlobal);
+        } else {
+            initializeLucideGlobal();
+        }
+        window.addEventListener('load', initializeLucideGlobal);
+    </script>
+</body>
+</html>

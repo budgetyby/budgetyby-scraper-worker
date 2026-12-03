@@ -1,0 +1,92 @@
+{% set cp = deal.current_price or deal.deal_price or deal.posted_price or 0 %}
+{% set mrp = deal.mrp or deal.posted_mrp or 0 %}
+{% set has_discount = mrp > cp %}
+{% set discount_pct = ((((mrp - cp) / mrp) * 100)|round_int) if (has_discount and mrp > 0) else (deal.discount_pct or deal.discount_percent or deal.savings_pct or 0) %}
+{% set savings = (mrp - cp) if has_discount else (deal.savings_amount or 0) %}
+{% set platform = (deal.platform or 'store')|lower %}
+{% set pid = deal.product_id or deal.id or 0 %}
+{% set is_short = deal.affiliate_url and ('fktr.in' in deal.affiliate_url or 'myntr.it' in deal.affiliate_url or 'ajiio.in' in deal.affiliate_url or 'clnk.in' in deal.affiliate_url or 'ekaro.in' in deal.affiliate_url or 'amzn.to' in deal.affiliate_url or 'dealpulse21-21' in deal.affiliate_url) %}
+{% set buy_url = deal.affiliate_url if is_short else (('/api/deal/redirect/' ~ pid) if (pid and pid > 0) else (deal.affiliate_url or '')) %}
+{% set deal_url = ('/deal/' ~ pid) if (pid and pid > 0) else buy_url %}
+
+<div data-deal-id="{{ pid }}" 
+     data-deal-price="{{ cp }}" 
+     data-deal-title="{{ (deal.title or '')|replace('"', '&quot;') }}" 
+     data-deal-url="{{ buy_url }}" 
+     data-deal-platform="{{ platform }}"
+     class="w-60 sm:w-64 shrink-0 bg-white border border-slate-200/85 hover:border-indigo-400/90 rounded-2xl p-3 flex flex-col justify-between transition-all duration-200 shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_20px_rgba(0,0,0,0.07)] hover:-translate-y-0.5 group relative">
+    <div>
+        <div class="flex items-center justify-between gap-1 mb-2">
+            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider {{ platform|store_badge }}">
+                {{ platform|store_name }}
+            </span>
+            {% if deal.drop_pct and deal.drop_pct > 0 %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200/80 shadow-2xs">
+                <span>⚡</span> Price Drop
+            </span>
+            {% elif discount_pct and discount_pct >= 50 %}
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200/80 shadow-2xs">
+                <span>🔥</span> Hot Deal
+            </span>
+            {% endif %}
+        </div>
+
+        <div class="relative w-full h-36 rounded-xl bg-gradient-to-b from-slate-50/70 to-white p-2 flex items-center justify-center overflow-hidden border border-slate-100">
+            {% if discount_pct and discount_pct > 0 %}
+            <span class="absolute top-2 left-2 z-10 px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-600 text-white shadow-sm tabular-nums">
+                {{ discount_pct|round_int }}% OFF
+            </span>
+            {% endif %}
+            <a href="{{ deal_url }}" class="w-full h-full flex items-center justify-center">
+                <img src="{{ deal.image_url or '/static/placeholder.svg' }}" 
+                     alt="{{ deal.title or '' }}" 
+                     class="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                     loading="lazy"
+                     onerror="this.src='/static/placeholder.svg'" />
+            </a>
+            <div class="absolute top-2 right-2 flex items-center gap-1 z-10">
+                <button type="button"
+                        onclick="event.stopPropagation(); shareDealWhatsApp('{{ (deal.title or '')|replace("'", "\\'")|replace('"', '&quot;') }}', '{{ cp }}', '{{ buy_url }}', '{{ platform|store_name }}')"
+                        class="p-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 text-slate-400 hover:text-emerald-600 hover:scale-110 active:scale-95 transition shadow-xs" 
+                        title="Share on WhatsApp">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><use href="#ic-wa"/></svg>
+                </button>
+                <button type="button"
+                        onclick="event.stopPropagation(); handleHomeWatchlist(this, {{ pid }})" 
+                        class="p-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 text-slate-400 hover:text-rose-500 hover:scale-110 active:scale-95 transition shadow-xs" 
+                        title="Save to Watchlist">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <div class="mt-2">
+            <a href="{{ deal_url }}" 
+               class="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-emerald-700 line-clamp-2 transition leading-snug tracking-tight" 
+               title="{{ deal.title or '' }}">
+                {{ deal.title or '' }}
+            </a>
+        </div>
+    </div>
+
+    <div class="mt-2.5 pt-2 border-t border-slate-100">
+        <div class="flex items-baseline justify-between gap-1 mb-2">
+            <div class="flex items-baseline gap-1.5 flex-wrap">
+                <span class="text-base sm:text-lg font-black text-slate-900 tracking-tight tabular-nums">{{ cp|format_inr }}</span>
+                {% if has_discount and mrp > cp %}
+                <span class="text-[11px] text-slate-400 line-through font-medium tabular-nums">{{ mrp|format_inr }}</span>
+                {% endif %}
+            </div>
+            {% if savings > 0 %}
+            <span class="text-[11px] font-extrabold text-emerald-700 tabular-nums shrink-0">
+                Save {{ savings|format_inr }}
+            </span>
+            {% endif %}
+        </div>
+        <a href="{{ buy_url }}" target="_blank" rel="noopener noreferrer" 
+           class="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition duration-150 shadow-sm">
+            <span>Shop on {{ platform|store_name }}</span>
+            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+    </div>
+</div>

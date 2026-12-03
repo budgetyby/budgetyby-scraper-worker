@@ -1,0 +1,99 @@
+name: BudgetBy 24/7 Cloud Worker & Broadcaster
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 30-minute fail-safe watchdog (RUNNER GUARD exits duplicates cleanly without cancelling active worker)
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cloud-worker-${{ github.event_name == 'schedule' && github.run_id || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Preempt older worker cleanly on push/dispatch
+        if: github.event_name != 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUR_RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python - << 'EOF'
+          import os, time, urllib.request, json
+          tok, cur, repo = os.environ["GITHUB_TOKEN"], os.environ["CUR_RUN_ID"], os.environ["REPO"]
+          hdr = {"Accept": "application/vnd.github.v3+json", "Authorization": f"Bearer {tok}", "User-Agent": "BudgetBy"}
+          try:
+              preempted_ids = []
+              for status_q in ("in_progress", "queued"):
+                  req = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/workflows/cloud_scraper.yml/runs?status={status_q}&per_page=10", headers=hdr)
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      runs = json.loads(r.read()).get("workflow_runs", [])
+                  for run in runs:
+                      rid = str(run["id"])
+                      if rid != str(cur):
+                          creq = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/runs/{rid}/cancel", headers=hdr, method="POST")
+                          try:
+                              urllib.request.urlopen(creq, timeout=10).read()
+                              print(f"Sent graceful cancel to older run {rid}")
+                          except Exception as ce:
+                              print(f"Cancel note for {rid}: {ce}")
+                          preempted_ids.append(rid)
+              if preempted_ids:
+                  deadline = time.time() + 30
+                  while time.time() < deadline:
+                      still_running = []
+                      for rid in preempted_ids:
+                          rreq = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/runs/{rid}", headers=hdr)
+                          with urllib.request.urlopen(rreq, timeout=10) as rr:
+                              st = json.loads(rr.read()).get("status")
+                          if st != "completed":
+                              still_running.append(rid)
+                      if not still_running:
+                          print(f"All preempted runs completed: {preempted_ids}")
+                          break
+                      time.sleep(2)
+                  with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as ef:
+                      ef.write(f"PREEMPTED_OLD_RUNNER_IDS={','.join(preempted_ids)}\n")
+          except Exception as e:
+              print("Preempt check note:", e)
+          EOF
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run 24/7 Autonomous Cloud Worker (30s Deal Broadcaster + Continuous Scraper + 8PM Commercial Dispatcher)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          EARNKARO_API_KEY: ${{ secrets.EARNKARO_API_KEY }}
+          AMAZON_ASSOCIATE_TAG: ${{ secrets.AMAZON_ASSOCIATE_TAG }}
+          TELEGRAM_SESSION_STRING: ${{ secrets.TELEGRAM_SESSION_STRING }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMERCIAL_DISPATCH_PAT: ${{ secrets.COMMERCIAL_DISPATCH_PAT }}
+        run: |
+          python -m budgetby.worker_runner --duration-minutes 340
