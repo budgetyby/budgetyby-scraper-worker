@@ -117,6 +117,11 @@ async def run_store_recheck(
                 new_stock = bool(data.get("in_stock", True))
 
                 if not new_stock or new_p <= 0:
+                    # Guard: never mark a product out-of-stock if the scraper returned an empty/unparsed shell
+                    if not (data.get("title") or "").strip() and new_p <= 0:
+                        blocked_ids.append(pid)
+                        stats["blocked"] += 1
+                        continue
                     if bool(row["in_stock"]):
                         oos_ids.append(pid)
                         stats["updated"] += 1

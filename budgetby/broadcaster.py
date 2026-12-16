@@ -154,6 +154,11 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
         live_p = float(live.get("current_price") or 0.0)
         live_m = float(live.get("mrp") or live_p)
         if not bool(live.get("in_stock", True)) or live_p <= 0:
+            # Guard: if scraper returned empty title + 0 price, treat as WAF block, not OOS
+            if not (live.get("title") or "").strip() and live_p <= 0:
+                old_p = float(cand.get("current_price") or 0.0)
+                old_m = float(cand.get("mrp") or 0.0)
+                return old_p > 0 and old_m > old_p and is_strict_branded_shortlink(str(cand.get("affiliate_url") or ""), store)
             if pid:
                 await database.execute("UPDATE products SET in_stock = FALSE, last_checked = NOW() WHERE id = $1;", pid)
             return False

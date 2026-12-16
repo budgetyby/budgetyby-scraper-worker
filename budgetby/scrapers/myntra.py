@@ -15,7 +15,10 @@ class MyntraScraper(BaseScraper):
     async def _do_scrape_product(self, url: str) -> dict:
         async with AsyncSession(impersonate="chrome", headers={"User-Agent": get_random_ua()}) as s:
             r = await s.get(url, timeout=config.SCRAPER_TIMEOUT)
-            
+
+        if r.status_code != 200:
+            return {"error_code": r.status_code}
+
         tree = HTMLParser(r.text)
         pdp_data = None
         
@@ -34,6 +37,10 @@ class MyntraScraper(BaseScraper):
                                 break
                         except Exception:
                             pass
+
+        if not pdp_data:
+            # Missing pdpData on 200 OK indicates Akamai/WAF interstitial, NOT out-of-stock
+            return {"error_code": 403}
                 
         title = ""
         price = 0.0
