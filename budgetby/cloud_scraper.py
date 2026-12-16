@@ -216,7 +216,7 @@ async def close_cloud_telethon_client():
 _bot_cooldowns: dict[str, float] = {}
 _bot_last_sent: dict[str, float] = {}
 _BOT_RATELIMIT_MARKERS = ("too many", "rate limit", "limit reached", "slow down", "try again later", "please wait", "flood")
-_BOT_ERROR_MARKERS = ("invalid", "not supported", "unable to", "could not", "cannot convert", "sorry", "failed", "error")
+_BOT_ERROR_MARKERS = ("invalid", "not supported", "unable to", "could not", "cannot convert", "sorry", "failed", "error", "paused", "currently paused")
 
 
 def unwrap_merchant_url(url: str, platform: str = "") -> str:
@@ -342,7 +342,11 @@ async def convert_via_cloud_telegram_bots(url: str, platform: str) -> str | None
                         logger.warning(f"⏳ [@{target_bot}] Rate limit detected ({txt_low[:80]}); cooling down 45s.")
                         return None
                     if any(m in txt_low for m in _BOT_ERROR_MARKERS) and not any(w in txt_low for w in ("processing", "converting", "generating", "please wait", "fetching")):
-                        logger.warning(f"⚠️ [@{target_bot}] Rejected URL {send_url[:70]}: {txt_low[:100]}")
+                        if "paused" in txt_low:
+                            _bot_cooldowns[target_bot] = time.time() + 900.0
+                            logger.warning(f"⏸️ [@{target_bot}] Campaign paused on Cuelinks ({txt_low[:90]}); cooling down 15m.")
+                        else:
+                            logger.warning(f"⚠️ [@{target_bot}] Rejected URL {send_url[:70]}: {txt_low[:100]}")
                         return None
         except Exception as e:
             err_s = str(e)
