@@ -920,6 +920,16 @@
                 revealFallback(isBrandNewInit);
             });
     };
+
+    try {
+        if (new URLSearchParams(window.location.search).get('autohistory') === '1') {
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => window.loadAndRevealPriceHistory());
+            } else {
+                setTimeout(() => window.loadAndRevealPriceHistory(), 0);
+            }
+        }
+    } catch (e) {}
 })();
 
 function triggerNotifyDrop(pid) {

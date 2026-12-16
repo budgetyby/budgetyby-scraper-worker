@@ -125,12 +125,18 @@ async def fetch_from_pricediff(session: AsyncSession, url: str) -> Optional[Dict
 
                 lowest = float(prod.get("lowest_price")) if prod.get("lowest_price") else None
                 mrp = float(prod.get("mrp")) if prod.get("mrp") else None
+                ext_price = float(prod.get("price") or 0) or None
+                ext_title = str(prod.get("name") or prod.get("title") or "").strip()
+                ext_img = str(prod.get("image") or prod.get("img") or "").strip()
 
                 return {
                     "source": "pricediff",
                     "points": sorted_history,
                     "lowest_price": lowest,
                     "mrp": mrp,
+                    "title": ext_title,
+                    "image_url": ext_img,
+                    "current_price": ext_price,
                     "is_brand_new": len(sorted_history) <= 1
                 }
             if r.status_code == 429:
@@ -414,6 +420,71 @@ async def fetch_amazon_keepa_png_bytes(asin: str, session: Optional[AsyncSession
     return None
 
 
+async def fetch_external_product_metadata(
+    url: str,
+    platform: str = "",
+    image_url: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Fallback product metadata lookup via Flipshope/pricediff when direct store scraping
+    hits WAF/403 from datacenter IPs. Never fabricates data.
+    """
+    if not url:
+        return None
+    try:
+        session = _get_shared_session()
+        sid_pid = await _resolve_flipshope_sid_pid(session, url, platform, image_url=image_url)
+        if sid_pid:
+            sid, pid = sid_pid
+            try:
+                r = await session.post(
+                    "https://flipshope.com/api/prices/getproductdetails",
+                    json={"sid": sid, "pid": pid},
+                    headers=FLIPSHOPE_HEADERS,
+                    timeout=5.0,
+                )
+                if r.status_code == 200:
+                    data = (r.json() or {}).get("data") or {}
+                    title = str(data.get("title") or data.get("name") or "").strip()
+                    cp = float(data.get("price") or data.get("saleprice") or data.get("current_price") or 0)
+                    mrp = float(data.get("mrp") or data.get("actual_price") or cp or 0)
+                    img = str(data.get("imgurl") or data.get("image") or "").strip()
+                    rating = float(data.get("rating") or 0)
+                    if title and cp > 0:
+                        if mrp < cp or mrp > 15.0 * cp or mrp > 500000:
+                            mrp = cp
+                        return {
+                            "title": title,
+                            "current_price": cp,
+                            "mrp": mrp,
+                            "image_url": img,
+                            "rating": rating if 1.0 <= rating <= 5.0 else 0.0,
+                            "source": "flipshope_meta",
+                        }
+            except Exception as e:
+                logger.debug(f"Flipshope metadata fetch failed for {url}: {e}")
+
+        diff_res = await fetch_from_pricediff(session, canonicalize_product_url(url, platform) or url)
+        if isinstance(diff_res, dict) and diff_res.get("title"):
+            pts = diff_res.get("points") or []
+            cp = float(diff_res.get("current_price") or (pts[-1]["price"] if pts else 0) or 0)
+            mrp = float(diff_res.get("mrp") or cp or 0)
+            if cp > 0:
+                if mrp < cp or mrp > 15.0 * cp or mrp > 500000:
+                    mrp = cp
+                return {
+                    "title": diff_res["title"],
+                    "current_price": cp,
+                    "mrp": mrp,
+                    "image_url": diff_res.get("image_url") or "",
+                    "rating": 0.0,
+                    "source": "pricediff_meta",
+                }
+    except Exception as e:
+        logger.debug(f"External product metadata lookup failed for {url}: {e}")
+    return None
+
+
 def _pick_richest_result(*candidates: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Select the candidate tracker payload with the most distinct daily points."""
     best: Optional[Dict[str, Any]] = None
@@ -464,6 +535,8 @@ async def pull_and_sync_price_history(
     is_brand_new: bool = False
     source_used: str = "local"
     keepa_graph_url: Optional[str] = None
+    best_title: str = ""
+    best_image: str = ""
 
     if clean_url:
         try:
@@ -510,6 +583,8 @@ async def pull_and_sync_price_history(
                 result_points = best.get("points", [])
                 lowest_observed = best.get("lowest_price")
                 mrp_observed = best.get("mrp")
+                best_title = best.get("title") or ""
+                best_image = best.get("image_url") or ""
                 if not keepa_graph_url:
                     source_used = best.get("source", "external")
                 if best.get("is_brand_new") and is_recent_creation:
@@ -552,6 +627,8 @@ async def pull_and_sync_price_history(
         "is_brand_new": is_brand_new and not has_chart,
         "lowest_price": lowest_observed,
         "mrp": mrp_observed,
+        "title": best_title,
+        "image_url": best_image,
         "keepa_graph_url": keepa_graph_url,
         "source": source_used,
     }

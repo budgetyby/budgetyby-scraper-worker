@@ -169,6 +169,10 @@
                     <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/><path d="M2 7h20"/></svg>
                     <span>Stores</span>
                 </a>
+                <a href="/check-price" class="px-2.5 xl:px-3 py-1.5 rounded-xl {% if active_page == 'check_price' %}bg-emerald-600 text-white shadow-sm{% else %}bg-slate-800 text-emerald-300 hover:text-white hover:bg-emerald-600 border border-slate-700{% endif %} transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Paste any Amazon, Flipkart, Myntra, Ajio or Nykaa link to view full price history">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    <span>Check Link</span>
+                </a>
             </nav>
 
             <!-- Global Search Form & Autocomplete Dropdown (Row 2 on mobile, inline on sm+) -->
@@ -181,7 +185,7 @@
                             name="search"
                             id="globalSearchInput"
                             value="{{ current_search or '' }}"
-                            placeholder="Search products, brands or 'shoes under 999'..." 
+                            placeholder="Search deals or paste any store product link..." 
                             autocomplete="off"
                             spellcheck="false"
                             class="w-full pl-9 sm:pl-10 pr-12 sm:pr-14 py-2 bg-white hover:bg-slate-50 focus:bg-white border border-slate-700 focus:border-emerald-500 rounded-xl text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 transition shadow-inner"
@@ -266,6 +270,10 @@
             <a href="/stores" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-indigo-600 hover:bg-slate-50 text-xs font-bold transition">
                 <i data-lucide="store" class="w-4 h-4 text-indigo-600"></i>
                 <span>Stores Directory (Amazon, Flipkart, Myntra, Ajio, Nykaa)</span>
+            </a>
+            <a href="/check-price" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-extrabold transition border border-emerald-200">
+                <i data-lucide="link" class="w-4 h-4 text-emerald-600"></i>
+                <span>Check Any Product URL (Price History &amp; Score)</span>
             </a>
             <a href="/about" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-700 hover:text-indigo-600 hover:bg-slate-50 text-xs font-bold transition">
                 <i data-lucide="help-circle" class="w-4 h-4 text-indigo-600"></i>

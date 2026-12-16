@@ -10,6 +10,7 @@ import ipaddress
 import secrets
 import hmac
 import hashlib
+from urllib.parse import quote
 from fastapi import FastAPI, Query, HTTPException, Request, Depends, Response, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -25,7 +26,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from budgetby import database, config
 from budgetby.dashboard.filters import register_jinja_filters
 from budgetby.taxonomy import UNIVERSAL_CATEGORIES
-from budgetby.dashboard.helpers import parse_search_query, is_safe_redirect_url, resolve_deal_button_url, build_token_regex_pattern
+from budgetby.dashboard.helpers import (
+    parse_search_query,
+    is_safe_redirect_url,
+    resolve_deal_button_url,
+    build_token_regex_pattern,
+    extract_first_http_url,
+    looks_like_store_url,
+    resolve_store_product_url,
+)
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -3310,11 +3319,29 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
         prod_dict["all_time_low"] = atl
         prod_dict["min_30d"] = min_30d
         prod_dict["min_90d"] = min_90d
-        prod_dict["deal_score"] = float(prod_dict.get("deal_score") or 75.0)
+        raw_score = prod_dict.get("deal_score")
 
         atl_date = ""
         cached_live_hist = await ram_cache.get(f"ext_history_live_v3:{product_id}")
         if isinstance(cached_live_hist, dict):
+            ext_low = cached_live_hist.get("lowest_price")
+            ext_30 = cached_live_hist.get("min_30d")
+            ext_90 = cached_live_hist.get("min_90d")
+            if ext_low and float(ext_low) > 0:
+                atl = min(atl, float(ext_low)) if (atl and atl > 0) else float(ext_low)
+                if cp > 0:
+                    atl = min(atl, cp)
+            if ext_30 and float(ext_30) > 0:
+                min_30d = min(min_30d, float(ext_30)) if (min_30d and min_30d > 0) else float(ext_30)
+                if cp > 0:
+                    min_30d = min(min_30d, cp)
+            if ext_90 and float(ext_90) > 0:
+                min_90d = min(min_90d, float(ext_90)) if (min_90d and min_90d > 0) else float(ext_90)
+                if cp > 0:
+                    min_90d = min(min_90d, cp)
+            prod_dict["all_time_low"] = atl
+            prod_dict["min_30d"] = min_30d
+            prod_dict["min_90d"] = min_90d
             atl_date = cached_live_hist.get("atl_date") or _compute_atl_date_from_points(
                 cached_live_hist.get("points") or [],
                 atl or 0.0,
@@ -3324,6 +3351,15 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
         elif cp > 0 and atl is not None and cp <= (atl * 1.01):
             atl_date = _format_calendar_date(product_row.get("last_price_change") or "today")
         prod_dict["atl_date"] = atl_date
+
+        if raw_score is not None and float(raw_score) > 0:
+            prod_dict["deal_score"] = float(raw_score)
+        else:
+            disc_pts = min(55, max(0, int(discount_pct)))
+            hist_pts = 25 if (cp > 0 and atl and cp <= atl * 1.01) else (15 if (cp > 0 and min_30d and cp <= min_30d * 1.02) else 5)
+            r_val = float(prod_dict.get("rating") or 0.0)
+            rating_pts = 10 if r_val >= 4.0 else (5 if r_val >= 3.5 else 0)
+            prod_dict["deal_score"] = float(min(98, max(20, 15 + disc_pts + hist_pts + rating_pts)))
 
         has_dense_history = len(history) >= 2
         # If there are >= 2 observed points (e.g. price drop from previous price), it has history
@@ -3519,6 +3555,309 @@ async def api_public_deal_refresh(product_id: int):
     except Exception as e:
         logger.error(f"Error in on-demand price refresh for product {product_id}: {e}")
         return {"status": "error", "message": "Failed to queue price check"}
+
+
+# ── Custom User URL Lookup, Live Scrape & Price History Analysis ──────────
+
+def _build_scraper_for_platform(platform: str):
+    """Instantiate the direct storefront scraper for one of the 5 supported stores."""
+    plat = (platform or "").strip().lower()
+    if plat == "amazon":
+        from budgetby.scrapers.amazon import AmazonScraper
+        return AmazonScraper()
+    if plat == "flipkart":
+        from budgetby.scrapers.flipkart import FlipkartScraper
+        return FlipkartScraper()
+    if plat == "myntra":
+        from budgetby.scrapers.myntra import MyntraScraper
+        return MyntraScraper()
+    if plat == "ajio":
+        from budgetby.scrapers.ajio import AjioScraper
+        return AjioScraper()
+    if plat == "nykaa":
+        from budgetby.scrapers.nykaa import NykaaScraper
+        return NykaaScraper()
+    return None
+
+
+async def _lookup_existing_product_id(platform: str, platform_id: str | None, product_url: str) -> int | None:
+    """Fast DB lookup matching canonical platform_id first, then base URL path."""
+    if not platform:
+        return None
+    if platform_id:
+        try:
+            row = await database.get_product_by_platform_id(platform, platform_id)
+            if row and row.get("id"):
+                return int(row["id"])
+        except Exception:
+            pass
+    base_url = (product_url or "").split("?")[0]
+    try:
+        row = await database.fetchrow("""
+            SELECT id FROM products
+            WHERE platform = $1
+              AND ($2::text IS NULL OR platform_id = $2 OR split_part(product_url, '?', 1) = $3)
+            ORDER BY last_checked DESC NULLS LAST, id DESC
+            LIMIT 1;
+        """, platform, platform_id, base_url)
+        if row and row.get("id"):
+            return int(row["id"])
+    except Exception:
+        pass
+    return None
+
+
+def _compute_benchmarks_from_history(hist_res: dict | None, cp_val: float, mrp_val: float = 0.0) -> dict:
+    """Compute consistent lowest_price, min_30d, min_90d, and atl_date for custom/existing products."""
+    res = dict(hist_res) if isinstance(hist_res, dict) else {"status": "success", "points": []}
+    pts = res.get("points") or []
+    today_d = datetime.date.today()
+    cut_30 = (today_d - datetime.timedelta(days=30)).isoformat()
+    cut_90 = (today_d - datetime.timedelta(days=90)).isoformat()
+
+    all_p = [float(p["price"]) for p in pts if p.get("price") and float(p["price"]) > 0]
+    if cp_val > 0:
+        all_p.append(cp_val)
+    ext_atl = min(all_p) if all_p else res.get("lowest_price")
+    if res.get("lowest_price") and float(res["lowest_price"]) > 0:
+        ext_atl = min(ext_atl, float(res["lowest_price"])) if ext_atl else float(res["lowest_price"])
+
+    p_30 = [float(p["price"]) for p in pts if p.get("price") and (p.get("date") == "Current" or str(p.get("date", "")) >= cut_30)]
+    p_90 = [float(p["price"]) for p in pts if p.get("price") and (p.get("date") == "Current" or str(p.get("date", "")) >= cut_90)]
+    ext_30d = min(p_30 + ([cp_val] if cp_val > 0 else [])) if p_30 else (min(cp_val, ext_atl) if (cp_val > 0 and ext_atl) else ext_atl)
+    ext_90d = min(p_90 + ([cp_val] if cp_val > 0 else [])) if p_90 else ext_30d
+
+    if ext_atl and ext_atl > 0:
+        res["lowest_price"] = min(ext_atl, cp_val) if cp_val > 0 else ext_atl
+    elif cp_val > 0:
+        res["lowest_price"] = cp_val
+
+    if ext_30d and ext_30d > 0:
+        res["min_30d"] = min(ext_30d, cp_val) if cp_val > 0 else ext_30d
+    elif res.get("lowest_price"):
+        res["min_30d"] = res["lowest_price"]
+
+    if ext_90d and ext_90d > 0:
+        res["min_90d"] = min(ext_90d, res.get("min_30d") or ext_90d, cp_val) if cp_val > 0 else ext_90d
+    elif res.get("min_30d"):
+        res["min_90d"] = res["min_30d"]
+
+    if mrp_val > 0:
+        res["mrp"] = mrp_val
+
+    res["atl_date"] = _compute_atl_date_from_points(
+        pts,
+        res.get("lowest_price") or 0.0,
+        current_price=cp_val,
+    )
+    return res
+
+
+def _build_affiliate_link_for_product(platform: str, url: str, scraped: dict | None = None) -> str:
+    if isinstance(scraped, dict) and scraped.get("affiliate_url"):
+        return str(scraped["affiliate_url"])
+    return resolve_deal_button_url(platform, None, None, url, None)
+
+
+@app.post("/api/public/check-url")
+@limiter.limit("30/minute")
+async def api_public_check_url(request: Request):
+    """
+    Analyze any user-pasted product URL (Amazon, Flipkart, Myntra, Ajio, Nykaa).
+    Returns JSON redirect_url pointing to the full /deal/{pid}?autohistory=1 analytics page.
+    """
+    raw_url = ""
+    ctype = (request.headers.get("content-type") or "").lower()
+    try:
+        if "application/json" in ctype:
+            payload = await request.json()
+            raw_url = str((payload or {}).get("url") or "").strip()
+        else:
+            form_data = await request.form()
+            raw_url = str(form_data.get("url") or "").strip()
+    except Exception:
+        raw_url = str(request.query_params.get("url") or "").strip()
+
+    resolved = await resolve_store_product_url(raw_url)
+    if not resolved.get("ok"):
+        return JSONResponse(status_code=400, content={"status": "error", "error": resolved.get("error") or "Invalid product link."})
+
+    platform = resolved["platform"]
+    platform_id = resolved["platform_id"]
+    canonical_url = resolved["url"]
+    raw_store_url = resolved.get("raw_url") or canonical_url
+
+    res_cache_key = f"check_url_pid_v1:{platform}:{platform_id}"
+    cached_pid = await ram_cache.get(res_cache_key)
+    if cached_pid:
+        return {"status": "ok", "product_id": int(cached_pid), "redirect_url": f"/deal/{int(cached_pid)}?autohistory=1", "cached": True}
+
+    # 1. Existing DB product fast-path
+    existing_pid = await _lookup_existing_product_id(platform, platform_id, canonical_url)
+    if existing_pid:
+        if not await ram_cache.get(f"ext_history_live_v3:{existing_pid}"):
+            try:
+                await asyncio.wait_for(api_public_deal_history_live(existing_pid), timeout=7.5)
+            except Exception:
+                pass
+        await ram_cache.set(res_cache_key, existing_pid, ttl=300)
+        return {"status": "ok", "product_id": existing_pid, "redirect_url": f"/deal/{existing_pid}?autohistory=1", "existing": True}
+
+    # 2. Brand-new external product: scrape live storefront & pull historical prices concurrently
+    from budgetby.engine.price_history_puller import pull_and_sync_price_history, fetch_external_product_metadata
+    from budgetby.scrapers.utils import clean_title
+
+    scraper = _build_scraper_for_platform(platform)
+
+    async def _run_live_scrape():
+        if not scraper:
+            return None
+        try:
+            res = await asyncio.wait_for(scraper._do_scrape_product(raw_store_url), timeout=9.0)
+            if (not res or res.get("error_code") or not res.get("title")) and raw_store_url != canonical_url:
+                res = await asyncio.wait_for(scraper._do_scrape_product(canonical_url), timeout=7.0)
+            return res
+        except Exception as e:
+            logger.debug(f"Custom URL live scrape warning ({platform}:{platform_id}): {e}")
+            return None
+
+    async def _run_history_pull():
+        try:
+            return await asyncio.wait_for(
+                pull_and_sync_price_history(
+                    product_id=0,
+                    product_url=raw_store_url or canonical_url,
+                    platform=platform,
+                    current_price=0.0,
+                    db_execute_func=None,
+                ),
+                timeout=8.5,
+            )
+        except Exception as e:
+            logger.debug(f"Custom URL history pull warning ({platform}:{platform_id}): {e}")
+            return None
+
+    live_data, hist_data = await asyncio.gather(_run_live_scrape(), _run_history_pull())
+    if not isinstance(live_data, dict) or live_data.get("error_code"):
+        live_data = {}
+
+    title = clean_title(str(live_data.get("title") or ""))
+    cp_val = float(live_data.get("current_price") or 0.0)
+    mrp_val = float(live_data.get("mrp") or 0.0)
+    image_url = str(live_data.get("image_url") or "").strip()
+    rating_val = float(live_data.get("rating") or 0.0)
+    review_cnt = int(live_data.get("review_count") or 0)
+    in_stock = bool(live_data.get("in_stock", True))
+
+    # Graceful fallback when store WAF blocks datacenter IP: try verified metadata APIs
+    if (not title or cp_val <= 0):
+        meta = await fetch_external_product_metadata(raw_store_url or canonical_url, platform=platform, image_url=image_url)
+        if isinstance(meta, dict):
+            if not title and meta.get("title"):
+                title = clean_title(meta["title"])
+            if cp_val <= 0 and meta.get("current_price"):
+                cp_val = float(meta["current_price"])
+            if mrp_val <= 0 and meta.get("mrp"):
+                mrp_val = float(meta["mrp"])
+            if not image_url and meta.get("image_url"):
+                image_url = str(meta["image_url"]).strip()
+            if rating_val <= 0 and meta.get("rating"):
+                rating_val = float(meta["rating"])
+
+    if not title and isinstance(hist_data, dict) and hist_data.get("title"):
+        title = clean_title(str(hist_data["title"]))
+    if cp_val <= 0 and isinstance(hist_data, dict) and hist_data.get("points"):
+        last_pt = hist_data["points"][-1]
+        if last_pt.get("price"):
+            cp_val = float(last_pt["price"])
+    if mrp_val <= 0 and isinstance(hist_data, dict) and hist_data.get("mrp"):
+        mrp_val = float(hist_data["mrp"])
+    if not image_url and isinstance(hist_data, dict) and hist_data.get("image_url"):
+        image_url = str(hist_data["image_url"]).strip()
+
+    if not title or cp_val <= 0:
+        store_label = STORE_DISPLAY_NAMES.get(platform, platform.title())
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "error",
+                "error": f"Unable to retrieve live price details from {store_label} for this URL right now. Please confirm it is an active product link and try again.",
+            },
+        )
+
+    if mrp_val < cp_val or mrp_val > 15.0 * cp_val or mrp_val > 500000:
+        mrp_val = cp_val
+
+    # Append live point to history and compute clean benchmarks
+    enriched_hist = _compute_benchmarks_from_history(hist_data, cp_val, mrp_val)
+    today_iso = datetime.date.today().isoformat()
+    pts = enriched_hist.get("points") or []
+    if len(pts) >= 1 and (pts[-1].get("date") != today_iso and abs(float(pts[-1].get("price", 0)) - cp_val) >= 1.0):
+        pts.append({"date": "Current", "price": cp_val})
+        enriched_hist["points"] = pts
+        enriched_hist["count"] = len(pts)
+        enriched_hist["has_dense_history"] = len(pts) >= 2 or bool(enriched_hist.get("keepa_graph_url"))
+        enriched_hist = _compute_benchmarks_from_history(enriched_hist, cp_val, mrp_val)
+
+    inferred_cat = str(live_data.get("category") or "").strip().lower()
+    if not inferred_cat:
+        c_inf, _, _, _, _ = _infer_related_filters(title, "")
+        inferred_cat = c_inf or "general"
+
+    aff_url = _build_affiliate_link_for_product(platform, canonical_url, live_data)
+    prod_payload = {
+        "platform": platform,
+        "platform_id": platform_id,
+        "title": title,
+        "category": inferred_cat,
+        "product_url": canonical_url,
+        "affiliate_url": aff_url,
+        "image_url": image_url,
+        "current_price": cp_val,
+        "mrp": mrp_val,
+        "rating": rating_val if 1.0 <= rating_val <= 5.0 else None,
+        "review_count": review_cnt if review_cnt > 0 else None,
+        "in_stock": in_stock,
+        "min_30d": enriched_hist.get("min_30d") or cp_val,
+        "min_90d": enriched_hist.get("min_90d") or cp_val,
+        "all_time_low": enriched_hist.get("lowest_price") or cp_val,
+    }
+
+    try:
+        new_pid = await database.upsert_product(prod_payload)
+    except Exception as e:
+        logger.error(f"Custom URL upsert failed for {platform}:{platform_id}: {e}")
+        return JSONResponse(status_code=500, content={"status": "error", "error": "Could not save product tracker entry. Please try again shortly."})
+
+    if not new_pid:
+        return JSONResponse(status_code=422, content={"status": "error", "error": "This item could not be registered for tracking."})
+
+    # Persist external history benchmarks if lowest_price is below initial cp_val
+    try:
+        if enriched_hist.get("lowest_price"):
+            await database.execute("""
+                UPDATE products
+                SET all_time_low = LEAST(COALESCE(all_time_low, $2), $2),
+                    min_30d = LEAST(COALESCE(min_30d, $3), $3),
+                    min_90d = LEAST(COALESCE(min_90d, $4), $4)
+                WHERE id = $1;
+            """, int(new_pid), float(enriched_hist["lowest_price"]), float(enriched_hist.get("min_30d") or enriched_hist["lowest_price"]), float(enriched_hist.get("min_90d") or enriched_hist["lowest_price"]))
+    except Exception:
+        pass
+
+    enriched_hist["product_id"] = int(new_pid)
+    ttl = 21600 if (len(enriched_hist.get("points") or []) >= 2 or enriched_hist.get("keepa_graph_url")) else 1800
+    await ram_cache.set(f"ext_history_live_v3:{int(new_pid)}", enriched_hist, ttl=ttl)
+    await ram_cache.delete(f"deal_detail:{int(new_pid)}")
+    await ram_cache.delete(f"ssr_html:deal_detail:{int(new_pid)}")
+    await ram_cache.set(res_cache_key, int(new_pid), ttl=300)
+
+    return {
+        "status": "ok",
+        "product_id": int(new_pid),
+        "redirect_url": f"/deal/{int(new_pid)}?autohistory=1",
+        "existing": False,
+    }
 
 
 # ── Page Rendering Routes ───────────────────────────────────────────────────
@@ -3904,6 +4243,11 @@ async def page_deals(
     min_rating_val = float(min_rating) if not hasattr(min_rating, 'default') and min_rating is not None else 0.0
     ver_val = bool(verified_only) if not hasattr(verified_only, 'default') and verified_only is not None else True
 
+    # If shopper pastes a store URL into the global search box, route straight to URL Price Checker
+    if search_str and looks_like_store_url(search_str):
+        extracted_u = extract_first_http_url(search_str) or search_str
+        return RedirectResponse(url=f"/check-price?url={quote(extracted_u, safe='')}", status_code=302)
+
     # When user searches, show all matching products across catalog unless verified_only is explicitly set
     has_query_params = hasattr(request, "query_params")
     if search_str and has_query_params and "verified_only" not in request.query_params:
@@ -4154,6 +4498,20 @@ def _infer_related_filters(title: str, category: str) -> tuple[str, str, str, st
                 return c_name, sub_key, "", gender, sub_name
 
     return cat_key, "", "", gender, ""
+
+
+@app.get("/check-price", response_class=HTMLResponse)
+@app.get("/track", response_class=HTMLResponse)
+async def page_check_price(request: Request, url: str = Query(""), error: str = Query("")):
+    """Renders the Custom Product URL Price History & Deal Checker page."""
+    prefill_url = str(url) if not hasattr(url, "default") and url is not None else ""
+    err_msg = str(error) if not hasattr(error, "default") and error is not None else ""
+    return render_consumer_template("consumer/check_price.html", request, {
+        "active_page": "check_price",
+        "prefill_url": prefill_url,
+        "initial_error": err_msg,
+        "categories": UNIVERSAL_CATEGORIES,
+    }, cache_seconds=0)
 
 
 @app.get("/deal/{product_id}", response_class=HTMLResponse)

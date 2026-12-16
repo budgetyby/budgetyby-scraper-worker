@@ -1,0 +1,225 @@
+{% extends "consumer/layout.html" %}
+
+{% block title %}Check Price History of Any Product Link | BudgetBy{% endblock %}
+{% block description %}Paste any product URL from Amazon India, Flipkart, Myntra, Ajio, or Nykaa to inspect full price history, All-Time Low date, 30-day &amp; 90-day lows, and verified discount authenticity.{% endblock %}
+
+{% block content %}
+<main class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+    <!-- Main Interactive Checker Card -->
+    <section class="bg-white border border-slate-200 rounded-3xl p-5 sm:p-8 shadow-sm mb-8">
+        <div class="text-center max-w-2xl mx-auto mb-6">
+            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold uppercase tracking-wider mb-3">
+                <span>🔍</span> Free Multi-Store Price Checker
+            </span>
+            <h1 class="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight leading-snug mb-2">
+                Check Price History of Any Product Link
+            </h1>
+            <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Paste any product link or share message from Amazon, Flipkart, Myntra, Ajio, or Nykaa to see its full interactive price graph, All-Time Low with exact date, and Deal Quality Score.
+            </p>
+        </div>
+
+        <!-- URL Submit Form -->
+        <form id="checkPriceForm" class="max-w-3xl mx-auto" onsubmit="return submitCustomUrlCheck(event)">
+            <div class="flex flex-col sm:flex-row gap-3">
+                <div class="relative flex-1 min-w-0">
+                    <svg class="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                    </svg>
+                    <input
+                        id="customProductUrlInput"
+                        name="url"
+                        type="text"
+                        value="{{ prefill_url or '' }}"
+                        placeholder="https://www.amazon.in/dp/... or https://fktr.in/..."
+                        autocomplete="off"
+                        spellcheck="false"
+                        required
+                        style="padding-right: 4.75rem;"
+                        class="w-full pl-10 pr-14 py-3 sm:py-4 bg-slate-50 focus:bg-white border border-slate-300 rounded-2xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 transition"
+                    />
+                    <button
+                        type="button"
+                        id="pasteClipboardBtn"
+                        onclick="pasteFromClipboardAndSubmit()"
+                        class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold transition shadow-sm"
+                        title="Paste link from clipboard"
+                    >
+                        Paste
+                    </button>
+                </div>
+
+                <button
+                    id="checkPriceSubmitBtn"
+                    type="submit"
+                    class="px-6 py-3 sm:py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 transition shadow-md shadow-emerald-600/20 shrink-0 cursor-pointer"
+                >
+                    <span id="checkPriceBtnIcon">📈</span>
+                    <span id="checkPriceBtnText">Check Price History</span>
+                </button>
+            </div>
+        </form>
+
+        <!-- Loading Banner -->
+        <div id="checkPriceLoading" class="hidden max-w-3xl mx-auto mt-4 rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center gap-3 text-xs sm:text-sm text-emerald-800 font-semibold">
+            <svg class="animate-spin w-5 h-5 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+            </svg>
+            <span id="checkPriceLoadingText">Resolving store link, verifying live price &amp; fetching historical price graph...</span>
+        </div>
+
+        <!-- Error Alert -->
+        <div id="checkPriceErrorBox" class="{% if not initial_error %}hidden{% endif %} max-w-3xl mx-auto mt-4 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm text-rose-800 font-semibold flex items-start gap-2.5">
+            <span class="text-rose-600 font-black">⚠</span>
+            <span id="checkPriceErrorText">{{ initial_error or '' }}</span>
+        </div>
+
+        <!-- Supported Stores Strip -->
+        <div class="max-w-3xl mx-auto mt-6 pt-5 border-t border-slate-100">
+            <p class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 text-center mb-3">
+                Supported Stores &amp; Shortlinks
+            </p>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-center">
+                <div class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2.5">
+                    <div class="text-xs font-black text-amber-900">Amazon India</div>
+                    <div class="text-[10px] text-amber-700 font-medium mt-0.5">amazon.in · amzn.in</div>
+                </div>
+                <div class="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2.5">
+                    <div class="text-xs font-black text-blue-900">Flipkart</div>
+                    <div class="text-[10px] text-blue-700 font-medium mt-0.5">flipkart.com · fktr.in</div>
+                </div>
+                <div class="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5">
+                    <div class="text-xs font-black text-rose-900">Myntra</div>
+                    <div class="text-[10px] text-rose-700 font-medium mt-0.5">myntra.com · myntr.it</div>
+                </div>
+                <div class="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2.5">
+                    <div class="text-xs font-black text-slate-900">Ajio</div>
+                    <div class="text-[10px] text-slate-600 font-medium mt-0.5">ajio.com · ajiio.in</div>
+                </div>
+                <div class="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 col-span-2 sm:col-span-1">
+                    <div class="text-xs font-black text-rose-900">Nykaa</div>
+                    <div class="text-[10px] text-rose-700 font-medium mt-0.5">nykaa.com · clnk.in</div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- What You Get Preview Grid -->
+    <section class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div class="text-xl mb-2">📈</div>
+            <h2 class="text-sm font-black text-slate-900 mb-1">Full Price History Graph</h2>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                Inspect 1M, 3M, 6M, 1Y, and all-time price trends to spot artificial pre-sale MRP hikes before buying.
+            </p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div class="text-xl mb-2">🏆</div>
+            <h2 class="text-sm font-black text-slate-900 mb-1">All-Time Low + Exact Date</h2>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                Compare live store prices side-by-side against 30-day low, 90-day low, and verified historical lowest date.
+            </p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div class="text-xl mb-2">🎯</div>
+            <h2 class="text-sm font-black text-slate-900 mb-1">Deal Score &amp; Price Alerts</h2>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                Get an instant Shopper Deal Quality Score out of 100 and set price drop alerts or save to your Watchlist.
+            </p>
+        </div>
+    </section>
+
+</main>
+
+<script>
+(function() {
+    let isSubmitting = false;
+
+    function setLoadingState(loading, msg) {
+        isSubmitting = loading;
+        const btn = document.getElementById('checkPriceSubmitBtn');
+        const btnText = document.getElementById('checkPriceBtnText');
+        const loadBox = document.getElementById('checkPriceLoading');
+        const loadTxt = document.getElementById('checkPriceLoadingText');
+        const errBox = document.getElementById('checkPriceErrorBox');
+        if (loading && errBox) errBox.classList.add('hidden');
+        if (loadBox) loadBox.classList.toggle('hidden', !loading);
+        if (loadTxt && msg) loadTxt.textContent = msg;
+        if (btn) {
+            btn.disabled = loading;
+            btn.style.opacity = loading ? '0.75' : '1';
+        }
+        if (btnText) btnText.textContent = loading ? 'Analyzing...' : 'Check Price History';
+    }
+
+    function showCheckError(message) {
+        setLoadingState(false);
+        const errBox = document.getElementById('checkPriceErrorBox');
+        const errTxt = document.getElementById('checkPriceErrorText');
+        if (errTxt) errTxt.textContent = message || 'Unable to check that URL right now.';
+        if (errBox) errBox.classList.remove('hidden');
+    }
+
+    window.submitCustomUrlCheck = function(e) {
+        if (e) e.preventDefault();
+        if (isSubmitting) return false;
+        const input = document.getElementById('customProductUrlInput');
+        const rawVal = input ? input.value.trim() : '';
+        if (!rawVal) {
+            showCheckError('Please paste a product URL first.');
+            return false;
+        }
+        setLoadingState(true, 'Resolving store link, verifying live price & fetching historical price graph...');
+
+        fetch('/api/public/check-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: rawVal })
+        })
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data && data.redirect_url) {
+                window.location.href = data.redirect_url;
+                return;
+            }
+            showCheckError((data && data.error) || 'Could not inspect this product link.');
+        })
+        .catch(() => {
+            showCheckError('Network error while checking link. Please try again.');
+        });
+        return false;
+    };
+
+    window.pasteFromClipboardAndSubmit = async function() {
+        const input = document.getElementById('customProductUrlInput');
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+            if (input) input.focus();
+            return;
+        }
+        try {
+            const clip = (await navigator.clipboard.readText() || '').trim();
+            if (clip && input) {
+                input.value = clip;
+                window.submitCustomUrlCheck();
+            } else if (input) {
+                input.focus();
+            }
+        } catch (err) {
+            if (input) input.focus();
+        }
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const input = document.getElementById('customProductUrlInput');
+        const prefill = input ? input.value.trim() : '';
+        const hasInitialErr = {{ 'true' if initial_error else 'false' }};
+        if (prefill && !hasInitialErr) {
+            window.submitCustomUrlCheck();
+        }
+    });
+})();
+</script>
+{% endblock %}
