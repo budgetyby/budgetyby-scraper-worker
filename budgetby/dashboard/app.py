@@ -3687,29 +3687,16 @@ async def api_public_check_url(request: Request):
     canonical_url = resolved["url"]
     raw_store_url = resolved.get("raw_url") or canonical_url
 
-    res_cache_key = f"check_url_pid_v1:{platform}:{platform_id}"
+    res_cache_key = f"check_url_pid_v2:{platform}:{platform_id}"
     cached_pid = await ram_cache.get(res_cache_key)
     if cached_pid:
         return {"status": "ok", "product_id": int(cached_pid), "redirect_url": f"/deal/{int(cached_pid)}?autohistory=1", "cached": True}
 
-    # 1. Existing DB product fast-path
-    existing_pid = await _lookup_existing_product_id(platform, platform_id, canonical_url)
-    if existing_pid:
-        if not await ram_cache.get(f"ext_history_live_v3:{existing_pid}"):
-            try:
-                await asyncio.wait_for(api_public_deal_history_live(existing_pid), timeout=7.5)
-            except Exception:
-                pass
-        await ram_cache.set(res_cache_key, existing_pid, ttl=300)
-        return {"status": "ok", "product_id": existing_pid, "redirect_url": f"/deal/{existing_pid}?autohistory=1", "existing": True}
-
-    # 2. Brand-new external product: scrape live storefront & pull historical prices concurrently
     from budgetby.engine.price_history_puller import pull_and_sync_price_history, fetch_external_product_metadata
     from budgetby.scrapers.utils import clean_title
 
-    scraper = _build_scraper_for_platform(platform)
-
     async def _run_live_scrape():
+        scraper = _build_scraper_for_platform(platform)
         if not scraper:
             return None
         try:
@@ -3721,6 +3708,70 @@ async def api_public_check_url(request: Request):
             logger.debug(f"Custom URL live scrape warning ({platform}:{platform_id}): {e}")
             return None
 
+    # 1. Existing DB product fast-path (plus live healing if marked OOS or stale > 3h)
+    existing_pid = await _lookup_existing_product_id(platform, platform_id, canonical_url)
+    if existing_pid:
+        needs_live_refresh = False
+        try:
+            ex_row = await database.fetchrow(
+                "SELECT id, in_stock, status, current_price, mrp, last_checked FROM products WHERE id = $1;",
+                existing_pid,
+            )
+            if ex_row:
+                lc = ex_row.get("last_checked")
+                stale_sec = (
+                    (datetime.datetime.now(datetime.timezone.utc) - (lc if lc.tzinfo else lc.replace(tzinfo=datetime.timezone.utc))).total_seconds()
+                    if lc else 999999
+                )
+                if (not bool(ex_row.get("in_stock"))) or ex_row.get("status") == "TEMP_OOS" or stale_sec > 10800:
+                    needs_live_refresh = True
+        except Exception:
+            ex_row = None
+
+        if needs_live_refresh:
+            live_data = await _run_live_scrape()
+            valid_live = (
+                isinstance(live_data, dict)
+                and not live_data.get("error_code")
+                and bool(str(live_data.get("title") or "").strip())
+                and float(live_data.get("current_price") or 0.0) > 0
+            )
+            fresh_meta = None if valid_live else await fetch_external_product_metadata(raw_store_url or canonical_url, platform=platform)
+            fresh_src = live_data if valid_live else (fresh_meta if isinstance(fresh_meta, dict) else None)
+            if fresh_src and float(fresh_src.get("current_price") or 0.0) > 0:
+                new_cp = float(fresh_src["current_price"])
+                new_mrp = float(fresh_src.get("mrp") or new_cp)
+                if new_mrp < new_cp or new_mrp > 15.0 * new_cp or new_mrp > 500000:
+                    new_mrp = new_cp
+                new_stock = bool(fresh_src.get("in_stock", True))
+                try:
+                    await database.execute("""
+                        UPDATE products
+                        SET current_price = $2,
+                            mrp = $3,
+                            in_stock = $4,
+                            status = CASE WHEN $4 THEN 'ACTIVE' ELSE status END,
+                            all_time_low = LEAST(COALESCE(all_time_low, $2), $2),
+                            min_30d = LEAST(COALESCE(min_30d, $2), $2),
+                            min_90d = LEAST(COALESCE(min_90d, $2), $2),
+                            last_checked = NOW(),
+                            next_check = NOW() + INTERVAL '24 hours'
+                        WHERE id = $1;
+                    """, int(existing_pid), new_cp, new_mrp, new_stock)
+                    await ram_cache.delete(f"deal_detail:{existing_pid}")
+                    await ram_cache.delete(f"ssr_html:deal_detail:{existing_pid}")
+                except Exception:
+                    pass
+
+        if not await ram_cache.get(f"ext_history_live_v3:{existing_pid}"):
+            try:
+                await asyncio.wait_for(api_public_deal_history_live(existing_pid), timeout=7.5)
+            except Exception:
+                pass
+        await ram_cache.set(res_cache_key, existing_pid, ttl=300)
+        return {"status": "ok", "product_id": existing_pid, "redirect_url": f"/deal/{existing_pid}?autohistory=1", "existing": True}
+
+    # 2. Brand-new external product: scrape live storefront & pull historical prices concurrently
     async def _run_history_pull():
         try:
             return await asyncio.wait_for(
@@ -3738,7 +3789,12 @@ async def api_public_check_url(request: Request):
             return None
 
     live_data, hist_data = await asyncio.gather(_run_live_scrape(), _run_history_pull())
-    if not isinstance(live_data, dict) or live_data.get("error_code"):
+    if (
+        not isinstance(live_data, dict)
+        or live_data.get("error_code")
+        or not str(live_data.get("title") or "").strip()
+        or float(live_data.get("current_price") or 0.0) <= 0
+    ):
         live_data = {}
 
     title = clean_title(str(live_data.get("title") or ""))
@@ -3747,7 +3803,7 @@ async def api_public_check_url(request: Request):
     image_url = str(live_data.get("image_url") or "").strip()
     rating_val = float(live_data.get("rating") or 0.0)
     review_cnt = int(live_data.get("review_count") or 0)
-    in_stock = bool(live_data.get("in_stock", True))
+    in_stock = bool(live_data.get("in_stock", True)) if live_data else True
 
     # Graceful fallback when store WAF blocks datacenter IP: try verified metadata APIs
     if (not title or cp_val <= 0):
@@ -3763,6 +3819,10 @@ async def api_public_check_url(request: Request):
                 image_url = str(meta["image_url"]).strip()
             if rating_val <= 0 and meta.get("rating"):
                 rating_val = float(meta["rating"])
+            if review_cnt <= 0 and meta.get("review_count"):
+                review_cnt = int(meta["review_count"])
+            if not live_data and "in_stock" in meta:
+                in_stock = bool(meta["in_stock"])
 
     if not title and isinstance(hist_data, dict) and hist_data.get("title"):
         title = clean_title(str(hist_data["title"]))

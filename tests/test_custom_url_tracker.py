@@ -113,7 +113,16 @@ class TestCustomUrlTracker(unittest.IsolatedAsyncioTestCase):
 
     async def test_05_check_url_existing_product_fast_path(self):
         """Existing DB product returns immediate redirect without redundant live storefront scraping."""
+        fresh_row = {
+            "id": 4242,
+            "in_stock": True,
+            "status": "ACTIVE",
+            "current_price": 799.0,
+            "mrp": 1299.0,
+            "last_checked": datetime.datetime.now(datetime.timezone.utc),
+        }
         with patch("budgetby.dashboard.app._lookup_existing_product_id", new=AsyncMock(return_value=4242)), \
+             patch("budgetby.dashboard.app.database.fetchrow", new=AsyncMock(return_value=fresh_row)), \
              patch("budgetby.dashboard.app.api_public_deal_history_live", new=AsyncMock(return_value={"status": "success", "points": [{"date": "2026-12-01", "price": 799}]})), \
              patch("budgetby.dashboard.app._build_scraper_for_platform") as mock_scraper_factory:
             r = self.client.post("/api/public/check-url", json={"url": "https://www.amazon.in/dp/B08N5WRWNW"})
@@ -256,3 +265,108 @@ class TestCustomUrlTracker(unittest.IsolatedAsyncioTestCase):
             r = self.client.post("/api/public/check-url", json={"url": "https://www.myntra.com/shirts/roadster/1234567/buy"})
             self.assertEqual(r.status_code, 422)
             self.assertEqual(r.json()["status"], "error")
+
+    def test_09_incomplete_failed_scrape_never_poisons_in_stock(self):
+        """Even if a direct store scrape returns empty title/price with in_stock=False, metadata fallback sets in_stock=True."""
+        mock_scraper = MagicMock()
+        mock_scraper._do_scrape_product = AsyncMock(return_value={
+            "title": "",
+            "current_price": 0.0,
+            "mrp": 0.0,
+            "in_stock": False,
+        })
+        fake_meta = {
+            "title": "Little's Soft Cleansing Baby Wipes (320 Wipes)",
+            "current_price": 265.0,
+            "mrp": 760.0,
+            "image_url": "https://rukmini1.flixcart.com/wipes.png",
+            "rating": 4.4,
+            "review_count": 486783,
+            "in_stock": True,
+            "source": "flipshope_meta",
+        }
+        fake_hist = {
+            "status": "success",
+            "points": [{"date": "2026-10-11", "price": 198.0}, {"date": "2026-12-16", "price": 265.0}],
+            "lowest_price": 198.0,
+            "source": "flipshope",
+        }
+        with patch("budgetby.dashboard.app._lookup_existing_product_id", new=AsyncMock(return_value=None)), \
+             patch("budgetby.dashboard.app._build_scraper_for_platform", return_value=mock_scraper), \
+             patch("budgetby.engine.price_history_puller.pull_and_sync_price_history", new=AsyncMock(return_value=fake_hist)), \
+             patch("budgetby.engine.price_history_puller.fetch_external_product_metadata", new=AsyncMock(return_value=fake_meta)), \
+             patch("budgetby.dashboard.app.database.upsert_product", new=AsyncMock(return_value=7336969)) as mock_upsert, \
+             patch("budgetby.dashboard.app.database.execute", new=AsyncMock(return_value="UPDATE 1")):
+            r = self.client.post("/api/public/check-url", json={"url": "https://www.flipkart.com/little-s-baby-wipes/p/itm23?pid=WIPFR9MUGSUXFRFF"})
+            self.assertEqual(r.status_code, 200)
+            upserted = mock_upsert.call_args[0][0]
+            self.assertTrue(upserted["in_stock"])
+            self.assertEqual(upserted["current_price"], 265.0)
+
+    async def test_10_flipkart_scraper_ignores_script_oos_and_flags_blocked_html(self):
+        """FlipkartScraper rejects blocked 403/short HTML with error_code and ignores JS bundle OOS strings."""
+        from budgetby.scrapers.flipkart import FlipkartScraper
+
+        class _FakeResp:
+            def __init__(self, status_code, text):
+                self.status_code = status_code
+                self.text = text
+
+        class _FakeSession:
+            def __init__(self, resp):
+                self._resp = resp
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, **kwargs):
+                return self._resp
+
+        with patch("budgetby.scrapers.flipkart.AsyncSession", return_value=_FakeSession(_FakeResp(403, "Forbidden"))):
+            res_403 = await FlipkartScraper()._do_scrape_product("https://www.flipkart.com/p/itm?pid=WIPFR9MUGSUXFRFF")
+            self.assertEqual(res_403, {"error_code": 403})
+
+        in_stock_html = (
+            "<html><head><script type='application/ld+json'>"
+            '{"@type":"Product","name":"Little\'s Baby Wipes","offers":{"price":"265","availability":"https://schema.org/InStock"}}'
+            "</script></head><body>"
+            "<script>var msgs=['Notify Me','Currently unavailable','Sold Out'];</script>"
+            '<div class="yRaY8j">₹760</div>'
+            '<button productActionButtonType="CART_ADD">Add to cart</button>'
+            + (" " * 5500)
+            + "</body></html>"
+        )
+        with patch("budgetby.scrapers.flipkart.AsyncSession", return_value=_FakeSession(_FakeResp(200, in_stock_html))):
+            res_ok = await FlipkartScraper()._do_scrape_product("https://www.flipkart.com/p/itm?pid=WIPFR9MUGSUXFRFF")
+            self.assertTrue(res_ok["in_stock"])
+            self.assertEqual(res_ok["current_price"], 265.0)
+            self.assertEqual(res_ok["mrp"], 760.0)
+
+    def test_11_existing_oos_product_heals_live_on_check_url(self):
+        """Existing DB record marked out of stock gets refreshed & restored to IN STOCK when re-checked."""
+        fake_row = {
+            "id": 7336969,
+            "in_stock": False,
+            "status": "ACTIVE",
+            "current_price": 265.0,
+            "mrp": 760.0,
+            "last_checked": datetime.datetime.now(datetime.timezone.utc),
+        }
+        mock_scraper = MagicMock()
+        mock_scraper._do_scrape_product = AsyncMock(return_value={
+            "title": "Little's Soft Cleansing Baby Wipes",
+            "current_price": 265.0,
+            "mrp": 760.0,
+            "in_stock": True,
+        })
+        with patch("budgetby.dashboard.app._lookup_existing_product_id", new=AsyncMock(return_value=7336969)), \
+             patch("budgetby.dashboard.app.database.fetchrow", new=AsyncMock(return_value=fake_row)), \
+             patch("budgetby.dashboard.app._build_scraper_for_platform", return_value=mock_scraper), \
+             patch("budgetby.dashboard.app.database.execute", new=AsyncMock(return_value="UPDATE 1")) as mock_exec, \
+             patch("budgetby.dashboard.app.api_public_deal_history_live", new=AsyncMock(return_value={"status": "success", "points": []})):
+            r = self.client.post("/api/public/check-url", json={"url": "https://www.flipkart.com/little-s-baby-wipes/p/itm23?pid=WIPFR9MUGSUXFRFF"})
+            self.assertEqual(r.status_code, 200)
+            mock_exec.assert_called()
+            exec_args = mock_exec.call_args[0]
+            self.assertEqual(exec_args[1], 7336969)
+            self.assertTrue(exec_args[4])  # new_stock == True

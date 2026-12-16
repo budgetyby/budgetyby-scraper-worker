@@ -17,8 +17,16 @@ class FlipkartScraper(BaseScraper):
     async def _do_scrape_product(self, url: str) -> dict:
         async with AsyncSession(impersonate="chrome124", curl_options={CurlOpt.IPRESOLVE: 1}, timeout=config.SCRAPER_TIMEOUT) as client:
             r = await client.get(url, allow_redirects=True)
-            
-        tree = HTMLParser(r.text)
+
+        html_raw = r.text or ""
+        if r.status_code != 200 or len(html_raw) < 5000:
+            return {"error_code": r.status_code if r.status_code != 200 else 503}
+
+        html_low = html_raw.lower()
+        if any(sig in html_low for sig in ("recaptcha", "are you human", "pardon our interruption", "enable javascript and cookies")):
+            return {"error_code": 403}
+
+        tree = HTMLParser(html_raw)
         title = ""
         price = 0.0
         mrp = 0.0
@@ -26,7 +34,8 @@ class FlipkartScraper(BaseScraper):
         review_count = 0
         image_url = ""
         in_stock = True
-        
+        ld_in_stock = None
+
         # 1. Primary Strategy: application/ld+json (Flipkart official structured schema)
         for script in tree.css("script[type='application/ld+json']"):
             txt = script.text() or ""
@@ -41,14 +50,15 @@ class FlipkartScraper(BaseScraper):
                     
                     # Extract Offers Price & Availability
                     offers = data.get("offers")
-                    if isinstance(offers, dict):
-                        price = float(offers.get("price") or 0)
-                        if "OutOfStock" in str(offers.get("availability", "")):
+                    offer_obj = offers[0] if isinstance(offers, list) and offers else (offers if isinstance(offers, dict) else {})
+                    if offer_obj:
+                        price = float(offer_obj.get("price") or 0)
+                        avail_str = str(offer_obj.get("availability", ""))
+                        if "OutOfStock" in avail_str:
+                            ld_in_stock = False
                             in_stock = False
-                    elif isinstance(offers, list) and offers:
-                        price = float(offers[0].get("price") or 0)
-                        if "OutOfStock" in str(offers[0].get("availability", "")):
-                            in_stock = False
+                        elif "InStock" in avail_str:
+                            ld_in_stock = True
 
                     # Extract Ratings & Reviews
                     agg = data.get("aggregateRating", {})
@@ -143,17 +153,35 @@ class FlipkartScraper(BaseScraper):
                 image_url = img_node.attributes.get("src", "") or img_node.attributes.get("data-src", "")
             
         # 6. Out of Stock & Placeholder Anomaly Guard (Flipkart ₹24 / ₹32 placeholder anomaly)
-        page_text_lower = r.text.lower()
         out_node = tree.css_first(".Z8NC81, div._16FRp0, ._16FRp0, button._2KpZ6l._2U9uOA._3v1-ww")
-        is_oos_text = any(s in page_text_lower for s in ["notify me", "currently unavailable", "item is out of stock", "sold out", "temporarily out of stock"])
-        
+        has_buy_cta = bool(
+            tree.css_first("[productActionButtonType='CART_ADD']")
+            or any(
+                any(tok in (b.text() or "").lower() for tok in ("add to cart", "buy now", "go to cart"))
+                for b in tree.css("button")
+            )
+        )
+        has_notify_btn = any("notify me" in (b.text() or "").lower() for b in tree.css("button"))
+
+        # Strip script/style blocks before checking visible OOS strings so JS bundles never trigger false OOS
+        tree.strip_tags(["script", "style", "noscript"])
+        visible_text_lower = (tree.body.text(deep=True) if tree.body else "").lower()
+        explicit_oos_dom = bool(out_node or has_notify_btn or ld_in_stock is False)
+        is_oos_text = (not has_buy_cta and ld_in_stock is not True) and any(
+            s in visible_text_lower
+            for s in ("currently out of stock", "item is out of stock", "temporarily out of stock")
+        )
+
         # Detect bogus ₹24 price (shipping/placeholder charge scraped when OOS)
         is_cheap_item = any(k in title.lower() for k in ["sticker", "pen", "pencil", "eraser", "pouch", "cover", "card", "badge"])
-        if (price <= 50 and not is_cheap_item) or (price == 24 or mrp == 32):
+        if price > 0 and ((price <= 50 and not is_cheap_item) or price == 24 or mrp == 32):
             in_stock = False
             price = 0.0
-        elif out_node or is_oos_text or price <= 0:
+        elif explicit_oos_dom or is_oos_text:
             in_stock = False
+        elif price <= 0 or not title:
+            # Unparsed/blocked Flipkart page without explicit OOS evidence must signal scraper block, not OOS
+            return {"error_code": 503}
             
         return {
             "title": title,

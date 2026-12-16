@@ -450,6 +450,9 @@ async def fetch_external_product_metadata(
                     mrp = float(data.get("mrp") or data.get("actual_price") or cp or 0)
                     img = str(data.get("imgurl") or data.get("image") or "").strip()
                     rating = float(data.get("rating") or 0)
+                    rc_val = int(data.get("rating_count") or data.get("review_count") or 0)
+                    stock_raw = data.get("stock")
+                    in_stock_val = bool(int(stock_raw)) if stock_raw is not None else True
                     if title and cp > 0:
                         if mrp < cp or mrp > 15.0 * cp or mrp > 500000:
                             mrp = cp
@@ -459,6 +462,8 @@ async def fetch_external_product_metadata(
                             "mrp": mrp,
                             "image_url": img,
                             "rating": rating if 1.0 <= rating <= 5.0 else 0.0,
+                            "review_count": rc_val if rc_val > 0 else 0,
+                            "in_stock": in_stock_val,
                             "source": "flipshope_meta",
                         }
             except Exception as e:
@@ -478,6 +483,8 @@ async def fetch_external_product_metadata(
                     "mrp": mrp,
                     "image_url": diff_res.get("image_url") or "",
                     "rating": 0.0,
+                    "review_count": 0,
+                    "in_stock": True,
                     "source": "pricediff_meta",
                 }
     except Exception as e:
