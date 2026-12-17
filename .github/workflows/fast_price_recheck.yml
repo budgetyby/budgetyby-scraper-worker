@@ -11,14 +11,13 @@ on:
         required: false
         default: '2500'
 
-concurrency:
-  group: fast-recheck-${{ matrix.platform }}
-  cancel-in-progress: true
-
 jobs:
   recheck:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: fast-recheck-${{ matrix.platform }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
