@@ -601,8 +601,8 @@
     </div>
 
     <!-- ── Related Deals in Category ──────────────────────────────────── -->
-    {% if related_deals and related_deals|length > 0 %}
-    <section class="mt-8">
+    {% if (related_deals and related_deals|length > 0) or related_progressive %}
+    <section id="relatedDealsSection" class="mt-8">
         <div class="flex items-center justify-between gap-3 mb-4">
             <div>
                 <h2 class="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
@@ -616,10 +616,16 @@
             </a>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
-            {% for deal in related_deals %}
-                {% include "consumer/partials/product_card.html" %}
-            {% endfor %}
+        <div id="relatedDealsGrid" class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
+            {% if related_deals and related_deals|length > 0 %}
+                {% for deal in related_deals %}
+                    {% include "consumer/partials/product_card.html" %}
+                {% endfor %}
+            {% else %}
+                {% for _ in range(4) %}
+                    {% include "consumer/partials/skeleton_card.html" %}
+                {% endfor %}
+            {% endif %}
         </div>
     </section>
     {% endif %}
@@ -716,6 +722,8 @@
     window.__DEAL_CFG__ = {
         hasDenseHistory: {{ 'true' if has_dense_history else 'false' }},
         isBrandNewInit: {{ 'true' if is_brand_new else 'false' }},
+        relatedProgressive: {{ 'true' if related_progressive else 'false' }},
+        keepaGraphUrl: {{ (product.keepa_graph_url or '')|tojson }},
         historyData: {{ price_history|tojson if price_history else '[]' }},
         currentPrice: currentPrice,
         atlPrice: Math.round(Number({{ atl if atl else cp }}) || 0),
@@ -736,5 +744,5 @@
         affiliate_url: {{ buy_url|tojson }}
     };
 </script>
-<script src="/static/deal_detail.js?v=2"></script>
+<script src="/static/deal_detail.js?v=3"></script>
 {% endblock %}

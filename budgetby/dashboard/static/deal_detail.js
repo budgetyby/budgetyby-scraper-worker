@@ -775,7 +775,32 @@
         }
     };
 
-    // Click-to-Reveal Live Price History Retrieval
+    function showKeepaGraph(keepaUrl, nextAtl, explicitAtlDate) {
+        const keepaWrap = document.getElementById('keepaChartWrapper');
+        const keepaImg = document.getElementById('keepaChartImg');
+        const rangeSel = document.getElementById('chartRangeSelector');
+        const legendRow = document.getElementById('chartLegendRow');
+        if (container) container.classList.add('hidden');
+        if (rangeSel) rangeSel.classList.add('hidden');
+        if (legendRow) legendRow.classList.add('hidden');
+        if (keepaWrap) keepaWrap.classList.remove('hidden');
+        if (keepaImg) keepaImg.src = keepaUrl;
+        updateHistorySummaryRibbon([], nextAtl, explicitAtlDate);
+    }
+
+    function showInteractiveSvgChart(nextAtl, explicitAtlDate) {
+        const keepaWrap = document.getElementById('keepaChartWrapper');
+        const rangeSel = document.getElementById('chartRangeSelector');
+        const legendRow = document.getElementById('chartLegendRow');
+        if (keepaWrap) keepaWrap.classList.add('hidden');
+        if (container) container.classList.remove('hidden');
+        if (rangeSel) rangeSel.classList.remove('hidden');
+        if (legendRow) legendRow.classList.remove('hidden');
+        if (explicitAtlDate) activeAtlDate = explicitAtlDate;
+        renderSvgChart(filterPointsByRange(allHistoryPoints, activeRangeDays), nextAtl);
+    }
+
+    // Progressive / Click-to-Reveal Live Price History Retrieval (single fetch, no polling)
     let isHistoryLoading = false;
     window.loadAndRevealPriceHistory = function() {
         if (isHistoryLoading) return;
@@ -825,31 +850,6 @@
             controller.abort();
             revealFallback(isBrandNewInit);
         }, 12000);
-
-        function showKeepaGraph(keepaUrl, nextAtl, explicitAtlDate) {
-            const keepaWrap = document.getElementById('keepaChartWrapper');
-            const keepaImg = document.getElementById('keepaChartImg');
-            const rangeSel = document.getElementById('chartRangeSelector');
-            const legendRow = document.getElementById('chartLegendRow');
-            if (container) container.classList.add('hidden');
-            if (rangeSel) rangeSel.classList.add('hidden');
-            if (legendRow) legendRow.classList.add('hidden');
-            if (keepaWrap) keepaWrap.classList.remove('hidden');
-            if (keepaImg) keepaImg.src = keepaUrl;
-            updateHistorySummaryRibbon([], nextAtl, explicitAtlDate);
-        }
-
-        function showInteractiveSvgChart(nextAtl, explicitAtlDate) {
-            const keepaWrap = document.getElementById('keepaChartWrapper');
-            const rangeSel = document.getElementById('chartRangeSelector');
-            const legendRow = document.getElementById('chartLegendRow');
-            if (keepaWrap) keepaWrap.classList.add('hidden');
-            if (container) container.classList.remove('hidden');
-            if (rangeSel) rangeSel.classList.remove('hidden');
-            if (legendRow) legendRow.classList.remove('hidden');
-            if (explicitAtlDate) activeAtlDate = explicitAtlDate;
-            renderSvgChart(filterPointsByRange(allHistoryPoints, activeRangeDays), nextAtl);
-        }
 
         fetch(`/api/public/deal/${pid}/history-live`, { signal: controller.signal })
             .then(res => res.json())
@@ -921,15 +921,57 @@
             });
     };
 
-    try {
-        if (new URLSearchParams(window.location.search).get('autohistory') === '1') {
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', () => window.loadAndRevealPriceHistory());
-            } else {
-                setTimeout(() => window.loadAndRevealPriceHistory(), 0);
+    function loadProgressiveRelatedDeals() {
+        const relGrid = document.getElementById('relatedDealsGrid');
+        const relSection = document.getElementById('relatedDealsSection');
+        if (!relGrid || !pid) return;
+        fetch(`/api/public/deal/${pid}/related`)
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+                const items = (data && Array.isArray(data.deals)) ? data.deals : [];
+                if (items.length > 0 && typeof createProductCardHtml === 'function') {
+                    window._renderedDealsMap = window._renderedDealsMap || {};
+                    items.forEach(d => {
+                        const dp = d.product_id || d.id;
+                        if (dp) window._renderedDealsMap[dp] = d;
+                    });
+                    relGrid.innerHTML = items.map(deal => createProductCardHtml(deal, { showCheckPrice: true })).join('');
+                    if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+                    if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+                } else if (relSection) {
+                    relSection.classList.add('hidden');
+                }
+            })
+            .catch(() => {
+                if (relSection) relSection.classList.add('hidden');
+            });
+    }
+
+    function initProgressiveInsights() {
+        if (hasDenseHistory) {
+            const blurGate = document.getElementById('historyBlurGate');
+            if (blurGate) blurGate.classList.add('hidden');
+            if (chartCard) chartCard.classList.remove('hidden');
+            if (allHistoryPoints && allHistoryPoints.length >= 2) {
+                showInteractiveSvgChart(atlPrice, activeAtlDate);
+            } else if (__c.keepaGraphUrl) {
+                showKeepaGraph(__c.keepaGraphUrl, atlPrice, activeAtlDate);
             }
+        } else {
+            // Non-blocking progressive single fetch so chart & insights reveal right after initial paint
+            setTimeout(() => window.loadAndRevealPriceHistory(), 10);
         }
-    } catch (e) {}
+
+        if (__c.relatedProgressive) {
+            loadProgressiveRelatedDeals();
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initProgressiveInsights);
+    } else {
+        initProgressiveInsights();
+    }
 })();
 
 function triggerNotifyDrop(pid) {

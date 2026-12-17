@@ -87,6 +87,10 @@
                 {% for deal in initial_data.drops %}
                 {% include "consumer/partials/product_card.html" %}
                 {% endfor %}
+            {% elif progressive_loading %}
+                {% for _ in range(8) %}
+                {% include "consumer/partials/skeleton_card.html" %}
+                {% endfor %}
             {% else %}
                 <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
                     No 24-hour price drops found for the selected filter. Try lowering the minimum drop percentage.
@@ -217,8 +221,10 @@
                 sort_by: dropsState.sortBy
             });
             if (dropsState.platform) params.append('platform', dropsState.platform);
+            const fastParams = new URLSearchParams(params);
+            if (!isBackground) fastParams.set('include_count', 'false');
 
-            const res = await fetch(`/api/public/price-drops?${params.toString()}`);
+            const res = await fetch(`/api/public/price-drops?${fastParams.toString()}`);
             const data = await res.json();
 
             dropsState.items = (data.drops || data.items || []).map(d => ({
@@ -232,8 +238,9 @@
             dropsState.totalPages = data.total_pages || 1;
 
             const totalMatches = data.total_drops_24h !== undefined ? data.total_drops_24h : (data.total_matches !== undefined ? data.total_matches : (data.total || dropsState.items.length));
+            const isDeferredCount = !isBackground && (dropsState.items.length >= dropsState.limit) && (totalMatches === (dropsState.page * dropsState.limit + 1));
             const countEl = document.getElementById('statDropsTotal');
-            if (countEl) countEl.innerText = Number(totalMatches).toLocaleString('en-IN');
+            if (countEl) countEl.innerText = isDeferredCount ? `${dropsState.items.length}+` : Number(totalMatches).toLocaleString('en-IN');
             const pageEl = document.getElementById('dropsCurrentPage');
             if (pageEl) pageEl.innerText = data.page || 1;
             const totalPageEl = document.getElementById('dropsTotalPages');
@@ -244,7 +251,7 @@
             const nextBtn = document.getElementById('dropsNextBtn');
             if (nextBtn) nextBtn.disabled = (dropsState.page >= dropsState.totalPages);
 
-                        if (isBackground && data.drops && data.drops.length > 0) {
+            if (isBackground && data.drops && data.drops.length > 0) {
                 const firstId = String(data.drops[0].product_id || data.drops[0].deal_id);
                 if (window._lastFirstDropId && window._lastFirstDropId !== firstId) {
                     if (typeof playDealChime === 'function') playDealChime();
@@ -258,6 +265,19 @@
             }
 
             renderDropsCards(dropsState.items);
+
+            if (isDeferredCount) {
+                fetch(`/api/public/price-drops?${params.toString()}`)
+                    .then(r => r.ok ? r.json() : null)
+                    .then(full => {
+                        if (!full) return;
+                        const exact = full.total_drops_24h !== undefined ? full.total_drops_24h : (full.total_matches || totalMatches);
+                        dropsState.totalPages = full.total_pages || dropsState.totalPages;
+                        if (countEl) countEl.innerText = Number(exact).toLocaleString('en-IN');
+                        if (totalPageEl) totalPageEl.innerText = dropsState.totalPages;
+                        if (nextBtn) nextBtn.disabled = (dropsState.page >= dropsState.totalPages);
+                    }).catch(() => {});
+            }
         } catch (err) {
             if (grid && (!dropsState.items || dropsState.items.length === 0)) {
                 grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Failed to load price drops. Please refresh.</div>';

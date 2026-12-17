@@ -1127,4 +1127,23 @@ function createProductCardHtml(deal, options = '') {
         const a = e.target.closest('a');
         if (a && a.href) prefetchLink(a.getAttribute('href') || a.href);
     }, { passive: true });
+
+    // Immediate visual progress bar on internal page navigation (gives instant responsiveness on click)
+    document.addEventListener('click', function(e) {
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        const a = e.target.closest('a');
+        if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
+        const rawHref = a.getAttribute('href') || '';
+        if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+        try {
+            const url = new URL(rawHref, window.location.origin);
+            if (url.origin === window.location.origin && (url.pathname + url.search) !== (window.location.pathname + window.location.search)) {
+                if (typeof showPageProgress === 'function') showPageProgress();
+            }
+        } catch(err) {}
+    });
+
+    window.addEventListener('pageshow', function() {
+        if (typeof hidePageProgress === 'function') hidePageProgress();
+    });
 })();

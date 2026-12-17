@@ -171,6 +171,10 @@
                 {% for deal in initial_data.deals %}
                 {% include "consumer/partials/product_card.html" %}
                 {% endfor %}
+            {% elif progressive_loading %}
+                {% for _ in range(8) %}
+                {% include "consumer/partials/skeleton_card.html" %}
+                {% endfor %}
             {% else %}
                 <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
                     <span class="text-3xl mb-2 block">🔍</span>
@@ -390,5 +394,5 @@
     };
     window.__DEALS_INIT_CAT__ = "{{ current_category if current_category else '' }}";
 </script>
-<script src="/static/deals.js?v=1"></script>
+<script src="/static/deals.js?v=2"></script>
 {% endblock %}

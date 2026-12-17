@@ -111,6 +111,10 @@
                 {% for deal in initial_data.deals %}
                 {% include "consumer/partials/product_card.html" %}
                 {% endfor %}
+            {% elif progressive_loading %}
+                {% for _ in range(8) %}
+                {% include "consumer/partials/skeleton_card.html" %}
+                {% endfor %}
             {% else %}
                 <div class="col-span-full py-16 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200 p-8">
                     No All-Time Low items found matching the selected filter. Try another store or category.
@@ -242,8 +246,10 @@
             });
             if (atlState.store) params.append('platform', atlState.store);
             if (atlState.category) params.append('category', atlState.category);
+            const fastParams = new URLSearchParams(params);
+            if (!isBackground) fastParams.set('include_count', 'false');
 
-            const res = await fetch(`/api/public/deals?${params.toString()}`);
+            const res = await fetch(`/api/public/deals?${fastParams.toString()}`);
             const data = await res.json();
 
             atlState.items = (data.deals || data.items || []).map(d => ({
@@ -257,8 +263,9 @@
             atlState.totalPages = data.total_pages || 1;
 
             const totalMatches = data.total_matches !== undefined ? data.total_matches : (data.total || atlState.items.length);
+            const isDeferredCount = !isBackground && (atlState.items.length >= atlState.limit) && (totalMatches === (atlState.page * atlState.limit + 1));
             const countEl = document.getElementById('statAtlTotal');
-            if (countEl) countEl.innerText = totalMatches.toLocaleString('en-IN');
+            if (countEl) countEl.innerText = isDeferredCount ? `${atlState.items.length}+` : totalMatches.toLocaleString('en-IN');
             const pageEl = document.getElementById('atlCurrentPage');
             if (pageEl) pageEl.innerText = data.page || 1;
             const totalPageEl = document.getElementById('atlTotalPages');
@@ -270,6 +277,19 @@
             if (nextBtn) nextBtn.disabled = (atlState.page >= atlState.totalPages);
 
             renderAtlCards(atlState.items);
+
+            if (isDeferredCount) {
+                fetch(`/api/public/deals?${params.toString()}`)
+                    .then(r => r.ok ? r.json() : null)
+                    .then(full => {
+                        if (!full) return;
+                        const exact = full.total_matches !== undefined ? full.total_matches : (full.total || totalMatches);
+                        atlState.totalPages = full.total_pages || atlState.totalPages;
+                        if (countEl) countEl.innerText = Number(exact).toLocaleString('en-IN');
+                        if (totalPageEl) totalPageEl.innerText = atlState.totalPages;
+                        if (nextBtn) nextBtn.disabled = (atlState.page >= atlState.totalPages);
+                    }).catch(() => {});
+            }
         } catch (err) {
             if (grid && (!atlState.items || atlState.items.length === 0)) {
                 grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Failed to load All-Time Lows. Please refresh.</div>';

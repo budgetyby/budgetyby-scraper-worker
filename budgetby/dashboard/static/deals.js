@@ -254,16 +254,21 @@ function showSkeletonCards(count = 8) {
     grid.classList.remove('opacity-50', 'pointer-events-none');
 }
 
+let _activeDealsAbort = null;
+let _countBgAbort = null;
+
 async function loadDeals(isBackground = false) {
     if (isBackground && document.hidden) return;
     const grid = document.getElementById('dealsGrid');
     if (!isBackground) {
+        if (_activeDealsAbort) { try { _activeDealsAbort.abort(); } catch (e) {} }
+        if (_countBgAbort) { try { _countBgAbort.abort(); } catch (e) {} }
         if (typeof showPageProgress === 'function') showPageProgress();
         if (grid) {
             if (dealsState.items && dealsState.items.length > 0) {
                 grid.classList.add('opacity-50', 'pointer-events-none');
             } else {
-                showSkeletonCards(6);
+                showSkeletonCards(8);
             }
         }
     }
@@ -289,11 +294,16 @@ async function loadDeals(isBackground = false) {
         if (dealsState.maxPrice > 0) params.append('max_price', dealsState.maxPrice);
         if (dealsState.minRating > 0) params.append('min_rating', dealsState.minRating);
 
+        // Stage 1: render cards immediately without blocking on full COUNT(*) table scans
+        const fastParams = new URLSearchParams(params);
+        if (!isBackground) fastParams.set('include_count', 'false');
+
         const controller = new AbortController();
-        const fetchTimeout = setTimeout(() => controller.abort(), 8000); // 8-second timeout
+        if (!isBackground) _activeDealsAbort = controller;
+        const fetchTimeout = setTimeout(() => controller.abort(), 15000);
         let res;
         try {
-            res = await fetch(`/api/public/deals?${params.toString()}`, { signal: controller.signal });
+            res = await fetch(`/api/public/deals?${fastParams.toString()}`, { signal: controller.signal });
         } finally {
             clearTimeout(fetchTimeout);
         }
@@ -310,9 +320,10 @@ async function loadDeals(isBackground = false) {
         }));
         dealsState.totalPages = data.total_pages || 1;
 
-        const totalMatches = data.total_matches !== undefined ? data.total_matches : (data.total || dealsState.items.length);
+        const rawMatches = data.total_matches !== undefined ? data.total_matches : (data.total || dealsState.items.length);
+        const isDeferredCount = !isBackground && (dealsState.items.length >= dealsState.limit) && (rawMatches === (dealsState.page * dealsState.limit + 1));
         const countEl = document.getElementById('dealsMatchesCount');
-        if (countEl) countEl.innerText = totalMatches.toLocaleString('en-IN');
+        if (countEl) countEl.innerText = isDeferredCount ? `${dealsState.items.length}+` : rawMatches.toLocaleString('en-IN');
         const pageEl = document.getElementById('dealsCurrentPage');
         if (pageEl) pageEl.innerText = data.page || 1;
         const totalPageEl = document.getElementById('dealsTotalPages');
@@ -325,9 +336,27 @@ async function loadDeals(isBackground = false) {
 
         renderDealsCards(dealsState.items);
         updateActiveFilterBadge();
+
+        // Stage 2: resolve exact pagination total silently after cards are already visible
+        if (isDeferredCount) {
+            const bgCtrl = new AbortController();
+            _countBgAbort = bgCtrl;
+            fetch(`/api/public/deals?${params.toString()}`, { signal: bgCtrl.signal })
+                .then(r => r.ok ? r.json() : null)
+                .then(fullData => {
+                    if (!fullData) return;
+                    const exactMatches = fullData.total_matches !== undefined ? fullData.total_matches : (fullData.total || rawMatches);
+                    dealsState.totalPages = fullData.total_pages || dealsState.totalPages;
+                    if (countEl) countEl.innerText = Number(exactMatches).toLocaleString('en-IN');
+                    if (totalPageEl) totalPageEl.innerText = dealsState.totalPages;
+                    if (nextBtn) nextBtn.disabled = (dealsState.page >= dealsState.totalPages);
+                })
+                .catch(() => {});
+        }
     } catch (err) {
+        if (err && err.name === 'AbortError') return;
         if (grid && (!dealsState.items || dealsState.items.length === 0)) {
-            grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Unable to load deals. Please check your connection.</div>';
+            grid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-rose-600 font-semibold">Unable to load deals. <button onclick="loadDeals()" class="underline ml-1 text-indigo-600">Retry</button></div>';
         }
     } finally {
         if (typeof hidePageProgress === 'function') hidePageProgress();

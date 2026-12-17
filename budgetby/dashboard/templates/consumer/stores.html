@@ -62,14 +62,15 @@
                     </div>
                     <h2 class="text-xl font-black text-slate-900 group-hover:text-[#FF9900] transition">Amazon India</h2>
                     <p class="text-xs text-slate-600 mt-2 leading-relaxed">Electronics, Gadgets, Kitchenware, Appliances, Books &amp; Household Daily Needs with genuine price drop detection.</p>
+                    {% set s_amz = (initial_stats.by_platform.get('amazon') if initial_stats and initial_stats.get('by_platform') else {}) %}
                     <div class="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                         <div class="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <span class="text-slate-400 font-bold uppercase block text-[9px]">Tracked Items</span>
-                            <span id="storeCntAmazon" class="font-black text-slate-900 tabular-nums">45,000+</span>
+                            <span id="storeCntAmazon" class="font-black text-slate-900 tabular-nums">{{ (s_amz.count|format_num ~ '+') if s_amz and s_amz.get('count') else '45,000+' }}</span>
                         </div>
                         <div class="bg-amber-50/70 rounded-xl p-2 border border-amber-100">
                             <span class="text-amber-700 font-bold uppercase block text-[9px]">Top Cut</span>
-                            <span id="storeCutAmazon" class="font-black text-amber-800 tabular-nums">-80%</span>
+                            <span id="storeCutAmazon" class="font-black text-amber-800 tabular-nums">{{ ('-' ~ (s_amz.max_discount|round_int) ~ '%') if s_amz and s_amz.get('max_discount') else '-80%' }}</span>
                         </div>
                     </div>
                 </div>
@@ -94,14 +95,15 @@
                     </div>
                     <h2 class="text-xl font-black text-slate-900 group-hover:text-[#2874F0] transition">Flipkart</h2>
                     <p class="text-xs text-slate-600 mt-2 leading-relaxed">Smartphones, Laptops, Television, Smart Home &amp; Big Billion Days Discounts tracked in real time.</p>
+                    {% set s_flp = (initial_stats.by_platform.get('flipkart') if initial_stats and initial_stats.get('by_platform') else {}) %}
                     <div class="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                         <div class="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <span class="text-slate-400 font-bold uppercase block text-[9px]">Tracked Items</span>
-                            <span id="storeCntFlipkart" class="font-black text-slate-900 tabular-nums">40,000+</span>
+                            <span id="storeCntFlipkart" class="font-black text-slate-900 tabular-nums">{{ (s_flp.count|format_num ~ '+') if s_flp and s_flp.get('count') else '40,000+' }}</span>
                         </div>
                         <div class="bg-blue-50/70 rounded-xl p-2 border border-blue-100">
                             <span class="text-blue-700 font-bold uppercase block text-[9px]">Top Cut</span>
-                            <span id="storeCutFlipkart" class="font-black text-blue-800 tabular-nums">-75%</span>
+                            <span id="storeCutFlipkart" class="font-black text-blue-800 tabular-nums">{{ ('-' ~ (s_flp.max_discount|round_int) ~ '%') if s_flp and s_flp.get('max_discount') else '-75%' }}</span>
                         </div>
                     </div>
                 </div>
@@ -126,14 +128,15 @@
                     </div>
                     <h2 class="text-xl font-black text-slate-900 group-hover:text-[#FF3F6C] transition">Myntra</h2>
                     <p class="text-xs text-slate-600 mt-2 leading-relaxed">Trendy Men &amp; Women Fashion, Premium Footwear, Accessories &amp; Fragrances with verified baseline discounts.</p>
+                    {% set s_myn = (initial_stats.by_platform.get('myntra') if initial_stats and initial_stats.get('by_platform') else {}) %}
                     <div class="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                         <div class="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <span class="text-slate-400 font-bold uppercase block text-[9px]">Tracked Items</span>
-                            <span id="storeCntMyntra" class="font-black text-slate-900 tabular-nums">35,000+</span>
+                            <span id="storeCntMyntra" class="font-black text-slate-900 tabular-nums">{{ (s_myn.count|format_num ~ '+') if s_myn and s_myn.get('count') else '35,000+' }}</span>
                         </div>
                         <div class="bg-pink-50/70 rounded-xl p-2 border border-pink-100">
                             <span class="text-pink-700 font-bold uppercase block text-[9px]">Top Cut</span>
-                            <span id="storeCutMyntra" class="font-black text-pink-800 tabular-nums">-70%</span>
+                            <span id="storeCutMyntra" class="font-black text-pink-800 tabular-nums">{{ ('-' ~ (s_myn.max_discount|round_int) ~ '%') if s_myn and s_myn.get('max_discount') else '-70%' }}</span>
                         </div>
                     </div>
                 </div>
@@ -158,14 +161,15 @@
                     </div>
                     <h2 class="text-xl font-black text-slate-900 group-hover:text-[#D99814] transition">Ajio</h2>
                     <p class="text-xs text-slate-600 mt-2 leading-relaxed">Trendy Indie &amp; International Fashion, Sneakers, Athleisure &amp; Denim tracked daily.</p>
+                    {% set s_ajio = (initial_stats.by_platform.get('ajio') if initial_stats and initial_stats.get('by_platform') else {}) %}
                     <div class="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                         <div class="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <span class="text-slate-400 font-bold uppercase block text-[9px]">Tracked Items</span>
-                            <span id="storeCntAjio" class="font-black text-slate-900 tabular-nums">25,000+</span>
+                            <span id="storeCntAjio" class="font-black text-slate-900 tabular-nums">{{ (s_ajio.count|format_num ~ '+') if s_ajio and s_ajio.get('count') else '25,000+' }}</span>
                         </div>
                         <div class="bg-yellow-50/70 rounded-xl p-2 border border-yellow-100">
                             <span class="text-yellow-700 font-bold uppercase block text-[9px]">Top Cut</span>
-                            <span id="storeCutAjio" class="font-black text-yellow-800 tabular-nums">-70%</span>
+                            <span id="storeCutAjio" class="font-black text-yellow-800 tabular-nums">{{ ('-' ~ (s_ajio.max_discount|round_int) ~ '%') if s_ajio and s_ajio.get('max_discount') else '-70%' }}</span>
                         </div>
                     </div>
                 </div>
@@ -190,14 +194,15 @@
                     </div>
                     <h2 class="text-xl font-black text-slate-900 group-hover:text-[#FC2779] transition">Nykaa</h2>
                     <p class="text-xs text-slate-600 mt-2 leading-relaxed">Cosmetics, Skincare, Hair Care, Fragrance &amp; Wellness Essentials with real price history tracking.</p>
+                    {% set s_nyk = (initial_stats.by_platform.get('nykaa') if initial_stats and initial_stats.get('by_platform') else {}) %}
                     <div class="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                         <div class="bg-slate-50 rounded-xl p-2 border border-slate-100">
                             <span class="text-slate-400 font-bold uppercase block text-[9px]">Tracked Items</span>
-                            <span id="storeCntNykaa" class="font-black text-slate-900 tabular-nums">12,000+</span>
+                            <span id="storeCntNykaa" class="font-black text-slate-900 tabular-nums">{{ (s_nyk.count|format_num ~ '+') if s_nyk and s_nyk.get('count') else '12,000+' }}</span>
                         </div>
                         <div class="bg-rose-50/70 rounded-xl p-2 border border-rose-100">
                             <span class="text-rose-700 font-bold uppercase block text-[9px]">Top Cut</span>
-                            <span id="storeCutNykaa" class="font-black text-rose-800 tabular-nums">-60%</span>
+                            <span id="storeCutNykaa" class="font-black text-rose-800 tabular-nums">{{ ('-' ~ (s_nyk.max_discount|round_int) ~ '%') if s_nyk and s_nyk.get('max_discount') else '-60%' }}</span>
                         </div>
                     </div>
                 </div>

@@ -2270,6 +2270,82 @@ async def get_public_atl_deals(
     )
 
 
+def _format_public_deal_rows(rows) -> list[dict]:
+    """Formats SQL product/deal rows into normalized storefront deal cards."""
+    deals = []
+    seen_pids = set()
+    seen_aff_urls = set()
+    for r in (rows or []):
+        pid = r.get("product_id") or r.get("id")
+        if not pid or pid in seen_pids:
+            continue
+
+        cur_p = float(r["current_price"]) if r["current_price"] and float(r["current_price"]) > 0 else 0.0
+        mrp_p = float(r["mrp"]) if r["mrp"] and float(r["mrp"]) > cur_p else cur_p
+        if mrp_p > cur_p * 15.0 or mrp_p > 500000:
+            mrp_p = cur_p
+
+        if mrp_p > cur_p and mrp_p > 0:
+            pct = round(((mrp_p - cur_p) / mrp_p) * 100)
+            savings = round(mrp_p - cur_p, 2)
+        else:
+            pct = 0
+            savings = 0.0
+
+        prev_p = float(r["previous_price"]) if r.get("previous_price") and float(r["previous_price"]) > cur_p else None
+        if prev_p:
+            if mrp_p and prev_p > mrp_p:
+                prev_p = mrp_p
+            elif prev_p > cur_p * 15.0:
+                prev_p = cur_p
+
+        drop_pct = round(((prev_p - cur_p) / prev_p) * 100) if prev_p else 0
+        drop_amount = round(prev_p - cur_p, 2) if prev_p else 0.0
+
+        aff_url = resolve_deal_button_url(r["platform"], None, r["affiliate_url"], r["product_url"], product_id=pid)
+
+        if aff_url and "/api/deal/redirect/" not in aff_url:
+            clean_aff = aff_url.split("?")[0].rstrip("/").lower()
+            if aff_url in seen_aff_urls or clean_aff in seen_aff_urls:
+                continue
+            seen_aff_urls.add(aff_url)
+            seen_aff_urls.add(clean_aff)
+
+        seen_pids.add(pid)
+        is_verified = bool(r["is_verified"])
+
+        deals.append({
+            "deal_id": r.get("deal_id") or pid,
+            "product_id": pid,
+            "title": r["title"],
+            "platform": (r["platform"] or "").lower(),
+            "category": r["category"] or "general",
+            "deal_price": cur_p,
+            "current_price": cur_p,
+            "mrp": mrp_p if mrp_p > cur_p else None,
+            "previous_price": prev_p,
+            "drop_pct": drop_pct,
+            "drop_amount": drop_amount,
+            "discount_pct": pct,
+            "savings_amount": savings,
+            "is_verified_deal": is_verified,
+            "badge": r["badge"] or ("TOP DEAL" if is_verified else "HOT DEAL"),
+            "deal_score": float(r["deal_score"]) if r["deal_score"] else None,
+            "posted_at": r["deal_time"].isoformat() if r.get("deal_time") else None,
+            "image_url": r["image_url"],
+            "product_url": r["product_url"],
+            "affiliate_url": aff_url,
+            "rating": round(float(r["rating"]), 1) if r["rating"] is not None and 1.0 <= float(r["rating"]) <= 5.0 else None,
+            "review_count": int(r["review_count"]) if r.get("review_count") and int(r["review_count"]) > 0 else None,
+            "min_30d": float(r["min_30d"]) if r["min_30d"] else None,
+            "all_time_low": float(r["all_time_low"]) if r["all_time_low"] else None,
+            "in_stock": bool(r["in_stock"]),
+            "last_checked": r["last_checked"].isoformat() if r.get("last_checked") else None,
+            "is_catalog_product": not is_verified
+        })
+    return deals
+
+
 @app.get("/api/public/deals")
 @limiter.limit("60/minute")
 async def get_public_deals(
@@ -2363,7 +2439,7 @@ async def get_public_deals(
                 "p.title IS NOT NULL",
                 "TRIM(p.title) != ''",
                 "p.title !~* '^(dp|gp|product)/[a-z0-9]{6,}$'",
-                "(d.id IS NOT NULL OR p.mrp IS NULL OR p.mrp <= p.current_price * 25.0)"
+                "(d.id IS NOT NULL OR p.mrp IS NULL OR p.mrp <= p.current_price * 25.0)" if verified_only else "(p.mrp IS NULL OR p.mrp <= p.current_price * 25.0)"
             ]
             where_args = []
             relevance_select = "0 as relevance_score"
@@ -3043,85 +3119,25 @@ async def get_public_deals(
                         SELECT COUNT(*) {count_from_sql}
                         {where_sql};
                     """
-                    cached_count = await database.fetchval(count_query, *where_args) or 0
-                    await ram_cache.set(cnt_key, cached_count, ttl=1800)
+                    async def _fetch_and_cache_cnt():
+                        val = await database.fetchval(count_query, *where_args) or 0
+                        await ram_cache.set(cnt_key, val, ttl=1800)
+                        return val
+
+                    cnt_budget = 0.45 if getattr(database, "_pool", None) is not None else 5.0
+                    cnt_task = asyncio.create_task(_fetch_and_cache_cnt())
+                    cnt_task.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+                    try:
+                        cached_count = await asyncio.wait_for(asyncio.shield(cnt_task), timeout=cnt_budget)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        # Shielded query finishes in background & populates cnt_key; return non-blocking estimate now.
+                        cached_count = (offset + len(rows) + limit) if len(rows) >= limit else (offset + len(rows))
                 total_matches = cached_count
 
             total_pages = max(1, math.ceil(total_matches / limit)) if total_matches > 0 else 1
+            deals = _format_public_deal_rows(rows)
             verified_matches = sum(1 for r in rows if r.get("is_verified"))
             catalog_matches = max(0, total_matches - verified_matches)
-
-            deals = []
-            seen_pids = set()
-            seen_aff_urls = set()
-            for r in rows:
-                pid = r.get("product_id") or r.get("id")
-                if not pid or pid in seen_pids:
-                    continue
-
-                cur_p = float(r["current_price"]) if r["current_price"] and float(r["current_price"]) > 0 else 0.0
-                mrp_p = float(r["mrp"]) if r["mrp"] and float(r["mrp"]) > cur_p else cur_p
-                if mrp_p > cur_p * 15.0 or mrp_p > 500000:
-                    mrp_p = cur_p
-
-                if mrp_p > cur_p and mrp_p > 0:
-                    pct = round(((mrp_p - cur_p) / mrp_p) * 100)
-                    savings = round(mrp_p - cur_p, 2)
-                else:
-                    pct = 0
-                    savings = 0.0
-
-                prev_p = float(r["previous_price"]) if r.get("previous_price") and float(r["previous_price"]) > cur_p else None
-                if prev_p:
-                    if mrp_p and prev_p > mrp_p:
-                        prev_p = mrp_p
-                    elif prev_p > cur_p * 15.0:
-                        prev_p = cur_p
-
-                drop_pct = round(((prev_p - cur_p) / prev_p) * 100) if prev_p else 0
-                drop_amount = round(prev_p - cur_p, 2) if prev_p else 0.0
-
-                aff_url = resolve_deal_button_url(r["platform"], None, r["affiliate_url"], r["product_url"], product_id=pid)
-
-                if aff_url and "/api/deal/redirect/" not in aff_url:
-                    clean_aff = aff_url.split("?")[0].rstrip("/").lower()
-                    if aff_url in seen_aff_urls or clean_aff in seen_aff_urls:
-                        continue
-                    seen_aff_urls.add(aff_url)
-                    seen_aff_urls.add(clean_aff)
-
-                seen_pids.add(pid)
-                is_verified = bool(r["is_verified"])
-
-                deals.append({
-                    "deal_id": r.get("deal_id") or pid,
-                    "product_id": pid,
-                    "title": r["title"],
-                    "platform": r["platform"].lower(),
-                    "category": r["category"] or "general",
-                    "deal_price": cur_p,
-                    "current_price": cur_p,
-                    "mrp": mrp_p if mrp_p > cur_p else None,
-                    "previous_price": prev_p,
-                    "drop_pct": drop_pct,
-                    "drop_amount": drop_amount,
-                    "discount_pct": pct,
-                    "savings_amount": savings,
-                    "is_verified_deal": is_verified,
-                    "badge": r["badge"] or ("TOP DEAL" if is_verified else "HOT DEAL"),
-                    "deal_score": float(r["deal_score"]) if r["deal_score"] else None,
-                    "posted_at": r["deal_time"].isoformat() if r["deal_time"] else None,
-                    "image_url": r["image_url"],
-                    "product_url": r["product_url"],
-                    "affiliate_url": aff_url,
-                    "rating": round(float(r["rating"]), 1) if r["rating"] is not None and 1.0 <= float(r["rating"]) <= 5.0 else None,
-                    "review_count": int(r["review_count"]) if r.get("review_count") and int(r["review_count"]) > 0 else None,
-                    "min_30d": float(r["min_30d"]) if r["min_30d"] else None,
-                    "all_time_low": float(r["all_time_low"]) if r["all_time_low"] else None,
-                    "in_stock": bool(r["in_stock"]),
-                    "last_checked": r["last_checked"].isoformat() if r.get("last_checked") else None,
-                    "is_catalog_product": not is_verified
-                })
 
             result = {
                 "page": page,
@@ -3325,8 +3341,13 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
         raw_score = prod_dict.get("deal_score")
 
         atl_date = ""
+        keepa_graph_url = ""
         cached_live_hist = await ram_cache.get(f"ext_history_live_v3:{product_id}")
         if isinstance(cached_live_hist, dict):
+            ext_pts = cached_live_hist.get("points") or []
+            if len(ext_pts) >= 2:
+                history = ext_pts
+            keepa_graph_url = cached_live_hist.get("keepa_graph_url") or ""
             ext_low = cached_live_hist.get("lowest_price")
             ext_30 = cached_live_hist.get("min_30d")
             ext_90 = cached_live_hist.get("min_90d")
@@ -3346,7 +3367,7 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
             prod_dict["min_30d"] = min_30d
             prod_dict["min_90d"] = min_90d
             atl_date = cached_live_hist.get("atl_date") or _compute_atl_date_from_points(
-                cached_live_hist.get("points") or [],
+                ext_pts,
                 atl or 0.0,
                 current_price=cp,
                 fallback_dt=product_row.get("last_price_change"),
@@ -3354,6 +3375,8 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
         elif cp > 0 and atl is not None and cp <= (atl * 1.01):
             atl_date = _format_calendar_date(product_row.get("last_price_change") or "today")
         prod_dict["atl_date"] = atl_date
+        if keepa_graph_url:
+            prod_dict["keepa_graph_url"] = keepa_graph_url
 
         if raw_score is not None and float(raw_score) > 0:
             prod_dict["deal_score"] = float(raw_score)
@@ -3364,7 +3387,7 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
             rating_pts = 10 if r_val >= 4.0 else (5 if r_val >= 3.5 else 0)
             prod_dict["deal_score"] = float(min(98, max(20, 15 + disc_pts + hist_pts + rating_pts)))
 
-        has_dense_history = len(history) >= 2
+        has_dense_history = len(history) >= 2 or bool(keepa_graph_url)
         # If there are >= 2 observed points (e.g. price drop from previous price), it has history
         if has_dense_history:
             is_brand_new = False
@@ -3376,7 +3399,8 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
             "has_dense_history": has_dense_history,
             "is_brand_new": is_brand_new
         }
-        await ram_cache.set(cache_key, result, ttl=1800, stale_ttl=3600)
+        cache_ttl = 1800 if not keepa_graph_url else 1800
+        await ram_cache.set(cache_key, result, ttl=cache_ttl, stale_ttl=3600)
         return result
 
     return await coalescer.run(cache_key, _fetch_deal_detail)
@@ -3483,6 +3507,10 @@ async def api_public_deal_history_live(product_id: int):
 
         ttl = 21600 if (res and (len(pts) >= 2 or res.get("keepa_graph_url"))) else 1800
         await ram_cache.set(cache_key, res, ttl=ttl)
+        # Invalidate shallow deal_detail SSR & JSON cache so next open renders dense history immediately
+        if len(pts) >= 2 or res.get("keepa_graph_url"):
+            await ram_cache.delete(f"deal_detail:{product_id}")
+            await ram_cache.delete(f"ssr_html:deal_detail:{product_id}")
         return res
 
     return await coalescer.run(cache_key, _fetch_external_history)
@@ -3945,11 +3973,43 @@ async def set_cached_ssr_html(key: str, html_content: str, ttl: int = 600, stale
     eff_stale = stale_ttl if stale_ttl is not None else max(ttl * 6, 1800)
     await ram_cache.set(f"ssr_html:{key}", html_content, ttl=ttl, stale_ttl=eff_stale)
 
-def _make_dummy_request(path: str = "/") -> Request:
+def _make_dummy_request(path: str = "/", prewarm: bool = True) -> Request:
+    headers = [(b"x-ssr-prewarm", b"1")] if prewarm else []
     return Request({
-        "type": "http", "method": "GET", "path": path, "headers": [],
+        "type": "http", "method": "GET", "path": path, "headers": headers,
         "query_string": b"", "client": ("127.0.0.1", 12345), "server": ("localhost", 5000), "scheme": "http"
     })
+
+def _bg_task(coro) -> asyncio.Task:
+    """Schedules a coroutine safely in the background and silences unretrieved exception warnings."""
+    t = asyncio.create_task(coro)
+    t.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+    return t
+
+def _ssr_wait_budget(request: Request | None, default_live: float = 0.75) -> float:
+    """Returns fast SSR cutoff for live visitor requests vs longer budget for background prewarmers/mocks."""
+    try:
+        if request is not None and hasattr(request, "headers") and request.headers.get("x-ssr-prewarm") == "1":
+            return 12.0
+    except Exception:
+        pass
+    if getattr(database, "_pool", None) is None:
+        return 5.0
+    return default_live
+
+async def _await_fast(coro, sec: float, fallback):
+    """
+    Waits up to `sec` seconds for `coro` without cancelling underlying work on timeout.
+    Returns `(value, timed_out)`. Timed-out tasks continue in background to populate RAM/coalescer caches.
+    """
+    task = coro if isinstance(coro, asyncio.Task) else _bg_task(coro)
+    try:
+        val = await asyncio.wait_for(asyncio.shield(task), timeout=sec)
+        return val, False
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        return fallback, True
+    except Exception:
+        return fallback, True
 
 async def _revalidate_ssr_key(key: str):
     if key in _revalidating_keys:
@@ -4024,27 +4084,35 @@ async def build_home_html(request: Request = None, timeout_sec: float = 8.5) -> 
     initial_stats = {}
 
     try:
-        best_deals_task = get_public_deals(request=request, platform="", platforms="", category="", categories="", sub="", subcategory="", gender="", tab="all", search="", sort_by="score_desc", min_discount=0.0, min_price=0.0, max_price=0.0, min_rating=0.0, verified_only=True, deal_type="", ids="", page=1, limit=20, include_count=False)
-        just_dropped_task = get_public_price_drops(request=request, page=1, limit=24, min_drop_pct=10.0, min_drop_percent=None, platform="", category="", sort_by="latest", include_count=False)
-        atl_task = get_public_deals(request=request, platform="", platforms="", category="", categories="", sub="", subcategory="", gender="", tab="atl", search="", sort_by="latest", min_discount=0.0, min_price=0.0, max_price=0.0, min_rating=0.0, verified_only=True, deal_type="atl", ids="", page=1, limit=24, include_count=False)
-        stats_task = get_public_stats()
-
-        results = await asyncio.wait_for(
-            asyncio.gather(
-                best_deals_task, just_dropped_task, atl_task, stats_task,
-                return_exceptions=True
-            ),
-            timeout=timeout_sec
+        per_sec = max(0.35, float(timeout_sec or 0.75))
+        best_deals_task = _await_fast(
+            get_public_deals(request=request, platform="", platforms="", category="", categories="", sub="", subcategory="", gender="", tab="all", search="", sort_by="score_desc", min_discount=0.0, min_price=0.0, max_price=0.0, min_rating=0.0, verified_only=True, deal_type="", ids="", page=1, limit=20, include_count=False),
+            per_sec, {"deals": []}
         )
-        if not isinstance(results[0], Exception) and isinstance(results[0], dict):
-            best_deals = results[0]
-        if not isinstance(results[1], Exception) and isinstance(results[1], dict):
-            drops_list = results[1].get("drops") or results[1].get("deals") or []
+        just_dropped_task = _await_fast(
+            get_public_price_drops(request=request, page=1, limit=24, min_drop_pct=10.0, min_drop_percent=None, platform="", category="", sort_by="latest", include_count=False),
+            per_sec, {"deals": []}
+        )
+        atl_task = _await_fast(
+            get_public_deals(request=request, platform="", platforms="", category="", categories="", sub="", subcategory="", gender="", tab="atl", search="", sort_by="latest", min_discount=0.0, min_price=0.0, max_price=0.0, min_rating=0.0, verified_only=True, deal_type="atl", ids="", page=1, limit=24, include_count=False),
+            per_sec, {"deals": []}
+        )
+        stats_task = _await_fast(get_public_stats(), per_sec, {})
+
+        results = await asyncio.gather(
+            best_deals_task, just_dropped_task, atl_task, stats_task,
+            return_exceptions=True
+        )
+        if not isinstance(results[0], Exception) and isinstance(results[0], tuple) and isinstance(results[0][0], dict):
+            best_deals = results[0][0]
+        if not isinstance(results[1], Exception) and isinstance(results[1], tuple) and isinstance(results[1][0], dict):
+            r1 = results[1][0]
+            drops_list = r1.get("drops") or r1.get("deals") or []
             just_dropped = {"deals": drops_list}
-        if not isinstance(results[2], Exception) and isinstance(results[2], dict):
-            atl_mini = results[2]
-        if not isinstance(results[3], Exception) and isinstance(results[3], dict):
-            initial_stats = results[3]
+        if not isinstance(results[2], Exception) and isinstance(results[2], tuple) and isinstance(results[2][0], dict):
+            atl_mini = results[2][0]
+        if not isinstance(results[3], Exception) and isinstance(results[3], tuple) and isinstance(results[3][0], dict):
+            initial_stats = results[3][0]
 
         # Deduplicate carousels cleanly so Just Dropped, ATL, and Best Value stay distinct
         seen_pids = set()
@@ -4098,7 +4166,7 @@ async def page_home(request: Request):
     if cached_html:
         return make_html_response(request, cached_html, cache_seconds=300)
 
-    html_content = await build_home_html(request)
+    html_content = await build_home_html(request, timeout_sec=_ssr_wait_budget(request))
     if html_content:
         if not _has_ssr_skeletons(html_content):
             await set_cached_ssr_html(ssr_key, html_content, ttl=600)
@@ -4183,10 +4251,7 @@ async def ssr_prewarm_loop():
     """
     logger.info("🔥 Starting background SSR cache pre-warmer loop...")
     await asyncio.sleep(2)
-    dummy_req = Request({
-        "type": "http", "method": "GET", "path": "/", "headers": [],
-        "query_string": b"", "client": ("127.0.0.1", 12345), "server": ("localhost", 5000), "scheme": "http"
-    })
+    dummy_req = _make_dummy_request("/", prewarm=True)
     cycle = 0
     while True:
         try:
@@ -4243,16 +4308,22 @@ async def page_drops(
         return make_html_response(request, cached_html, cache_seconds=240)
 
     initial_data = {"drops": [], "total_drops_24h": 0, "total_pages": 1, "page": page_num}
+    progressive_loading = False
+    wait_budget = _ssr_wait_budget(request)
     try:
-        initial_data = await get_public_price_drops(
-            request=request,
-            page=page_num,
-            limit=limit_num,
-            min_drop_pct=eff_min_drop,
-            min_drop_percent=None,
-            platform=plat_str,
-            category="",
-            sort_by=sort_str
+        initial_data, progressive_loading = await _await_fast(
+            get_public_price_drops(
+                request=request,
+                page=page_num,
+                limit=limit_num,
+                min_drop_pct=eff_min_drop,
+                min_drop_percent=None,
+                platform=plat_str,
+                category="",
+                sort_by=sort_str
+            ),
+            wait_budget,
+            {"drops": [], "total_drops_24h": 0, "total_pages": 1, "page": page_num},
         )
     except Exception as e:
         logger.warning(f"Drops SSR prefetch error: {e}")
@@ -4260,12 +4331,13 @@ async def page_drops(
     resp = render_consumer_template("consumer/drops.html", request, {
         "active_page": "drops",
         "initial_data": initial_data,
+        "progressive_loading": progressive_loading,
         "current_page": page_num,
         "current_min_drop": eff_min_drop,
         "current_platform": plat_str,
         "current_sort": sort_str
-    }, cache_seconds=240)
-    if resp.status_code == 200 and hasattr(resp, "body"):
+    }, cache_seconds=(10 if progressive_loading else 240))
+    if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
         await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=900, stale_ttl=3600)
     return resp
 
@@ -4324,28 +4396,34 @@ async def page_deals(
         return make_html_response(request, cached_html, cache_seconds=ssr_ttl)
 
     initial_data = {"deals": [], "total_matches": 0, "total_pages": 1, "page": page_num}
+    progressive_loading = False
+    wait_budget = _ssr_wait_budget(request)
     try:
-        initial_data = await get_public_deals(
-            request=request,
-            platform=plat_str,
-            platforms="",
-            category=cat_str,
-            categories="",
-            sub=eff_sub_page,
-            subcategory="",
-            gender=gender_str,
-            tab=tab_str,
-            search=search_str,
-            sort_by=sort_str,
-            min_discount=min_disc_val,
-            min_price=min_price_val,
-            max_price=max_price_val,
-            min_rating=min_rating_val,
-            verified_only=ver_val,
-            deal_type="",
-            ids="",
-            page=page_num,
-            limit=limit_num
+        initial_data, progressive_loading = await _await_fast(
+            get_public_deals(
+                request=request,
+                platform=plat_str,
+                platforms="",
+                category=cat_str,
+                categories="",
+                sub=eff_sub_page,
+                subcategory="",
+                gender=gender_str,
+                tab=tab_str,
+                search=search_str,
+                sort_by=sort_str,
+                min_discount=min_disc_val,
+                min_price=min_price_val,
+                max_price=max_price_val,
+                min_rating=min_rating_val,
+                verified_only=ver_val,
+                deal_type="",
+                ids="",
+                page=page_num,
+                limit=limit_num
+            ),
+            wait_budget,
+            {"deals": [], "total_matches": 0, "total_pages": 1, "page": page_num},
         )
     except Exception as e:
         logger.warning(f"Deals SSR prefetch error: {e}")
@@ -4354,6 +4432,7 @@ async def page_deals(
         "active_page": "deals",
         "cat_info": UNIVERSAL_CATEGORIES.get(cat_str.lower()) if cat_str else None,
         "initial_data": initial_data,
+        "progressive_loading": progressive_loading,
         "current_page": page_num,
         "current_search": search_str,
         "current_platform": plat_str,
@@ -4367,8 +4446,8 @@ async def page_deals(
         "current_min_price": min_price_val,
         "current_max_price": max_price_val,
         "current_min_rating": min_rating_val
-    }, cache_seconds=ssr_ttl)
-    if resp.status_code == 200 and hasattr(resp, "body"):
+    }, cache_seconds=(10 if progressive_loading else ssr_ttl))
+    if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
         await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=ssr_ttl, stale_ttl=ssr_stale)
     return resp
 
@@ -4402,27 +4481,33 @@ async def page_atl(
         return make_html_response(request, cached_html, cache_seconds=120)
 
     initial_data = {"deals": [], "total_matches": 0, "total_pages": 1, "page": page_num}
+    progressive_loading = False
+    wait_budget = _ssr_wait_budget(request)
     try:
-        initial_data = await get_public_deals(
-            request=request,
-            platform=plat_str,
-            platforms="",
-            category=cat_str,
-            categories="",
-            sub=eff_sub_page,
-            subcategory="",
-            tab="atl",
-            search="",
-            sort_by=sort_str,
-            min_discount=0.0,
-            min_price=0.0,
-            max_price=0.0,
-            min_rating=0.0,
-            verified_only=False,
-            deal_type="atl",
-            ids="",
-            page=page_num,
-            limit=limit_num
+        initial_data, progressive_loading = await _await_fast(
+            get_public_deals(
+                request=request,
+                platform=plat_str,
+                platforms="",
+                category=cat_str,
+                categories="",
+                sub=eff_sub_page,
+                subcategory="",
+                tab="atl",
+                search="",
+                sort_by=sort_str,
+                min_discount=0.0,
+                min_price=0.0,
+                max_price=0.0,
+                min_rating=0.0,
+                verified_only=False,
+                deal_type="atl",
+                ids="",
+                page=page_num,
+                limit=limit_num
+            ),
+            wait_budget,
+            {"deals": [], "total_matches": 0, "total_pages": 1, "page": page_num},
         )
     except Exception as e:
         logger.warning(f"ATL SSR prefetch error: {e}")
@@ -4430,14 +4515,15 @@ async def page_atl(
     resp = render_consumer_template("consumer/atl.html", request, {
         "active_page": "atl",
         "initial_data": initial_data,
+        "progressive_loading": progressive_loading,
         "current_page": page_num,
         "current_platform": plat_str,
         "current_category": cat_str,
         "current_sub": eff_sub_page,
         "current_gender": gender_str,
         "current_sort": sort_str
-    }, cache_seconds=240)
-    if resp.status_code == 200 and hasattr(resp, "body"):
+    }, cache_seconds=(10 if progressive_loading else 240))
+    if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
         await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=900, stale_ttl=3600)
     return resp
 
@@ -4458,29 +4544,9 @@ async def page_stores(request: Request, platform: str = ""):
         return make_html_response(request, cached_html, cache_seconds=300)
 
     initial_deals = None
-    if plat_clean in STORE_DISPLAY_NAMES:
-        try:
-            initial_deals = await get_public_deals(
-                request=request,
-                platform=plat_clean,
-                platforms="",
-                category="",
-                categories="",
-                tab="all",
-                search="",
-                sort_by="latest",
-                min_discount=0.0,
-                min_price=0.0,
-                max_price=0.0,
-                min_rating=0.0,
-                verified_only=False,
-                deal_type="",
-                ids="",
-                page=1,
-                limit=24
-            )
-        except Exception as e:
-            logger.warning(f"Store deals SSR prefetch error: {e}")
+    initial_stats = await ram_cache.get("public_stats")
+    if initial_stats is None and getattr(database, "_pool", None) is not None:
+        initial_stats, _ = await _await_fast(get_public_stats(), 0.3, None)
 
     resp = render_consumer_template(
         "consumer/stores.html", 
@@ -4489,7 +4555,8 @@ async def page_stores(request: Request, platform: str = ""):
             "active_page": "stores", 
             "store_id": plat_clean if plat_clean in STORE_DISPLAY_NAMES else None,
             "store_name": store_name,
-            "initial_data": initial_deals
+            "initial_data": initial_deals,
+            "initial_stats": initial_stats or {}
         },
         cache_seconds=300
     )
@@ -4577,10 +4644,263 @@ async def page_check_price(request: Request, url: str = Query(""), error: str = 
     }, cache_seconds=0)
 
 
+def _is_clean_related_match(item: dict, product_id: int, rel_search: str) -> bool:
+    dpid = int(item.get("product_id") or item.get("id") or 0)
+    if dpid == product_id:
+        return False
+    it = (item.get("title") or "").lower()
+    if rel_search == "shirt":
+        if re.search(r"\b(t-?shirts?|sweatshirts?|kurtas?|kurtis?|sarees?|lehengas?)\b", it):
+            return False
+        return bool(re.search(r"\bshirts?\b", it))
+    if rel_search:
+        return bool(re.search(rf"\b{re.escape(rel_search)}s?\b", it))
+    return True
+
+
+def _deals_cache_key_for(category: str = "", sub: str = "", gender: str = "", search: str = "", limit: int = 8) -> str:
+    return f"deals:::{(category or '').strip().lower()}::{(sub or '').strip().lower()}:{(gender or '').strip().lower()}:all:{(search or '').strip().lower()}:latest:0.0:0.0:0.0:0.0:False:::{1}:{limit}"
+
+
+async def _get_related_deals_bundle(
+    request: Request,
+    product_id: int,
+    title_str: str,
+    cat: str,
+    cache_only: bool = False,
+) -> tuple[list[dict], str, str, str, str, str, bool]:
+    """
+    Returns `(related_deals, rel_cat, rel_sub, rel_search, rel_gender, rel_label, related_progressive)`.
+    Zero DB overhead on cache_only cold renders (unless already in RAM cache).
+    """
+    rel_cat, rel_sub, rel_search, rel_gender, rel_label = _infer_related_filters(title_str, cat)
+    if not (rel_cat or rel_sub or rel_search):
+        return [], rel_cat, rel_sub, rel_search, rel_gender, rel_label, False
+
+    rel_cache_key = f"related_v1:{product_id}"
+    cached_bundle = await ram_cache.get(rel_cache_key)
+    if isinstance(cached_bundle, list):
+        return cached_bundle[:4], rel_cat, rel_sub, rel_search, rel_gender, rel_label, False
+
+    # Preserve exact RAM cache reuse (including deals:... cache keys populated by prewarmer/tests)
+    k1 = _deals_cache_key_for(rel_cat, rel_sub, rel_gender, rel_search, 8)
+    k2 = _deals_cache_key_for(rel_cat, rel_sub, "", rel_search, 8) if rel_gender else ""
+    related_deals: list[dict] = []
+    seen_rel: set[int] = set()
+    hit_any_cache = False
+    for k in (k1, f"{k1}:nocount", k2, f"{k2}:nocount" if k2 else ""):
+        if not k:
+            continue
+        c_res = await ram_cache.get(k)
+        if isinstance(c_res, dict) and isinstance(c_res.get("deals"), list):
+            hit_any_cache = True
+            for d in c_res["deals"]:
+                dpid = int(d.get("product_id") or d.get("id") or 0)
+                if dpid not in seen_rel and _is_clean_related_match(d, product_id, rel_search):
+                    related_deals.append(d)
+                    seen_rel.add(dpid)
+                    if len(related_deals) >= 4:
+                        break
+        if len(related_deals) >= 4:
+            break
+
+    if hit_any_cache and (len(related_deals) >= 4 or not rel_gender or cache_only):
+        return related_deals[:4], rel_cat, rel_sub, rel_search, rel_gender, rel_label, False
+
+    if cache_only:
+        return [], rel_cat, rel_sub, rel_search, rel_gender, rel_label, True
+
+    async def _compute_related() -> list[dict]:
+        c_again = await ram_cache.get(rel_cache_key)
+        if isinstance(c_again, list):
+            return c_again[:4]
+
+        found: list[dict] = list(related_deals)
+        seen_ids: set[int] = {int(d.get("product_id") or d.get("id") or 0) for d in found}
+
+        # Live PostgreSQL fast bounded path: scans at most 3,500 latest category rows (<50ms)
+        if getattr(database, "_pool", None) is not None and rel_cat:
+            try:
+                cat_info = UNIVERSAL_CATEGORIES.get(rel_cat)
+                cat_aliases = list(cat_info["aliases"]) if cat_info else [rel_cat]
+                item_regex = ""
+                if rel_search:
+                    item_regex = build_token_regex_pattern(rel_search)
+                elif rel_sub:
+                    sub_kws = []
+                    for cdata in UNIVERSAL_CATEGORIES.values():
+                        if rel_sub in cdata.get("subcategories", {}):
+                            sub_kws = cdata["subcategories"][rel_sub].get("keywords", [])
+                            break
+                    if sub_kws:
+                        item_regex = "|".join(build_token_regex_pattern(kw) for kw in sub_kws[:6])
+
+                bounded_sql = """
+                    WITH cat_pool AS (
+                        SELECT
+                            p.id as product_id, p.title, p.platform,
+                            COALESCE(NULLIF(LOWER(p.category), ''), 'general') as category,
+                            p.product_url, p.affiliate_url, p.image_url,
+                            p.rating, p.review_count, p.current_price, p.mrp,
+                            p.previous_price, p.min_30d, p.all_time_low,
+                            p.in_stock, p.status,
+                            COALESCE(p.last_checked, p.last_price_change) as last_checked,
+                            p.last_price_change, p.created_at
+                        FROM products p
+                        WHERE p.in_stock = TRUE
+                          AND p.status = 'ACTIVE'
+                          AND p.current_price > 0
+                          AND p.title IS NOT NULL
+                          AND TRIM(p.title) != ''
+                          AND (p.mrp IS NULL OR p.mrp <= p.current_price * 25.0)
+                          AND LOWER(p.category) = ANY($1::text[])
+                          AND p.id != $2
+                        ORDER BY p.id DESC
+                        LIMIT 3500
+                    )
+                    SELECT
+                        d.id as deal_id,
+                        cp.product_id, cp.title, cp.platform, cp.category,
+                        cp.product_url, cp.affiliate_url, cp.image_url,
+                        cp.rating, cp.review_count,
+                        COALESCE(d.posted_price, cp.current_price) as current_price,
+                        cp.mrp, cp.previous_price, cp.min_30d, cp.all_time_low,
+                        cp.in_stock, cp.status, cp.last_checked,
+                        (d.id IS NOT NULL) as is_verified,
+                        COALESCE(d.badge,
+                            CASE
+                                WHEN cp.all_time_low IS NOT NULL AND cp.current_price <= cp.all_time_low * 1.02 THEN 'ATL'
+                                WHEN cp.last_price_change >= NOW() - INTERVAL '24 hours' THEN 'PRICE DROP'
+                                WHEN ((cp.mrp - cp.current_price)/NULLIF(cp.mrp,0)) >= 0.50 THEN 'HOT DEAL'
+                                ELSE 'CATALOG'
+                            END
+                        ) as badge,
+                        COALESCE(d.deal_score, ROUND((((cp.mrp - cp.current_price)/NULLIF(cp.mrp,0)) * 100)::numeric, 1), 50.0) as deal_score,
+                        COALESCE(d.posted_at, cp.last_price_change, cp.created_at) as deal_time
+                    FROM cat_pool cp
+                    LEFT JOIN LATERAL (
+                        SELECT id, posted_price, badge, deal_score, posted_at
+                        FROM deals WHERE product_id = cp.product_id
+                        ORDER BY posted_at DESC LIMIT 1
+                    ) d ON TRUE
+                    WHERE ($3 = '' OR cp.title ~* $3)
+                    ORDER BY (d.id IS NOT NULL) DESC,
+                             (CASE WHEN (cp.affiliate_url IS NOT NULL AND cp.affiliate_url != '') OR cp.platform = 'amazon' THEN 1 ELSE 0 END) DESC,
+                             cp.product_id DESC
+                    LIMIT 40;
+                """
+                rows = await database.fetch(bounded_sql, cat_aliases, product_id, item_regex)
+                candidates = [
+                    d for d in _format_public_deal_rows(rows)
+                    if _is_clean_related_match(d, product_id, rel_search)
+                ]
+                if rel_gender:
+                    g_low = rel_gender.lower()
+                    pos_re = re.compile(
+                        r"\b(men|mens|male|gentlemen)\b" if g_low == "men"
+                        else (r"\b(women|womens|female|ladies|girls?)\b" if g_low == "women" else rf"\b{re.escape(g_low)}s?\b"),
+                        re.IGNORECASE,
+                    )
+                    neg_re = re.compile(
+                        r"\b(women|womens|female|ladies|girls?|kurti|saree)\b" if g_low == "men"
+                        else (r"\b(men|mens|male|gentlemen)\b" if g_low == "women" else r"$^"),
+                        re.IGNORECASE,
+                    )
+                    tier1 = [d for d in candidates if pos_re.search(d.get("title") or "")]
+                    tier2 = [d for d in candidates if not pos_re.search(d.get("title") or "") and not neg_re.search(d.get("title") or "")]
+                    tier3 = [d for d in candidates if neg_re.search(d.get("title") or "")]
+                    ordered = tier1 + tier2 + tier3
+                else:
+                    ordered = candidates
+
+                for d in ordered:
+                    dpid = int(d.get("product_id") or d.get("id") or 0)
+                    if dpid and dpid not in seen_ids:
+                        found.append(d)
+                        seen_ids.add(dpid)
+                        if len(found) >= 4:
+                            break
+                await ram_cache.set(rel_cache_key, found[:4], ttl=1800)
+                return found[:4]
+            except Exception as e:
+                logger.debug(f"Fast bounded related lookup note: {e}")
+
+        # Mocked/offline/no-category fallback using existing get_public_deals contract
+        try:
+            rel_res = await get_public_deals(
+                request=request,
+                category=rel_cat,
+                sub=rel_sub,
+                search=rel_search,
+                gender=rel_gender,
+                page=1,
+                limit=8,
+                verified_only=False,
+                include_count=False,
+            )
+            if isinstance(rel_res, dict):
+                for d in rel_res.get("deals", []):
+                    dpid = int(d.get("product_id") or d.get("id") or 0)
+                    if dpid not in seen_ids and _is_clean_related_match(d, product_id, rel_search):
+                        found.append(d)
+                        seen_ids.add(dpid)
+                        if len(found) >= 4:
+                            break
+
+            if len(found) < 4 and (rel_sub or rel_search) and rel_gender:
+                rel_res2 = await get_public_deals(
+                    request=request,
+                    category=rel_cat,
+                    sub=rel_sub,
+                    search=rel_search,
+                    gender="",
+                    page=1,
+                    limit=8,
+                    verified_only=False,
+                    include_count=False,
+                )
+                if isinstance(rel_res2, dict):
+                    for d in rel_res2.get("deals", []):
+                        dpid = int(d.get("product_id") or d.get("id") or 0)
+                        if dpid not in seen_ids and _is_clean_related_match(d, product_id, rel_search):
+                            found.append(d)
+                            seen_ids.add(dpid)
+                            if len(found) >= 4:
+                                break
+        except Exception as e:
+            logger.debug(f"Related deals prefetch note: {e}")
+
+        await ram_cache.set(rel_cache_key, found[:4], ttl=1800)
+        return found[:4]
+
+    final_rel = await coalescer.run(rel_cache_key, _compute_related)
+    return final_rel[:4], rel_cat, rel_sub, rel_search, rel_gender, rel_label, False
+
+
+@app.get("/api/public/deal/{product_id}/related")
+async def api_public_deal_related(request: Request, product_id: int):
+    """Progressive endpoint serving matching similar products without blocking initial detail HTML."""
+    detail = await get_public_deal_detail(product_id)
+    if not detail or not detail.get("product"):
+        raise HTTPException(status_code=404, detail="Product not found")
+    prod = detail["product"]
+    rel_deals, rel_cat, rel_sub, rel_search, rel_gender, rel_label, _ = await _get_related_deals_bundle(
+        request, product_id, prod.get("title", ""), prod.get("category", ""), cache_only=False
+    )
+    return {
+        "deals": rel_deals,
+        "label": rel_label,
+        "category": rel_cat or prod.get("category", ""),
+        "sub": rel_sub,
+        "search": rel_search,
+        "gender": rel_gender,
+    }
+
+
 @app.get("/deal/{product_id}", response_class=HTMLResponse)
 @app.get("/product/{product_id}", response_class=HTMLResponse)
 async def page_deal_detail(request: Request, product_id: int):
-    """Renders the comprehensive Product & Deal Detail Experience with visual price history."""
+    """Renders the comprehensive Product & Deal Detail Experience with progressive price history & related deals."""
     ssr_key = f"deal_detail:{product_id}"
     cached_html = await get_cached_ssr_html(ssr_key)
     if cached_html:
@@ -4597,64 +4917,12 @@ async def page_deal_detail(request: Request, product_id: int):
         prod = detail_data["product"]
         cat = prod.get("category", "")
         title_str = prod.get("title", "")
-        rel_cat, rel_sub, rel_search, rel_gender, rel_label = _infer_related_filters(title_str, cat)
+        is_prewarm = getattr(getattr(request, "headers", None), "get", lambda *a: "")("x-ssr-prewarm") == "1"
+        use_cache_only_rel = (getattr(database, "_pool", None) is not None) and (not is_prewarm)
 
-        def _is_clean_related_match(item: dict) -> bool:
-            dpid = int(item.get("product_id") or item.get("id") or 0)
-            if dpid == product_id:
-                return False
-            it = (item.get("title") or "").lower()
-            if rel_search == "shirt":
-                # Exclude t-shirts, sweatshirts, kurtas, sarees when suggesting shirts
-                if re.search(r"\b(t-?shirts?|sweatshirts?|kurtas?|kurtis?|sarees?|lehengas?)\b", it):
-                    return False
-                return bool(re.search(r"\bshirts?\b", it))
-            if rel_search:
-                return bool(re.search(rf"\b{re.escape(rel_search)}s?\b", it))
-            return True
-
-        # Related deals: strictly match item type (+ gender when available)
-        related_deals = []
-        if rel_cat or rel_sub or rel_search:
-            try:
-                rel_res = await get_public_deals(
-                    request=request,
-                    category=rel_cat,
-                    sub=rel_sub,
-                    search=rel_search,
-                    gender=rel_gender,
-                    page=1,
-                    limit=8,
-                    verified_only=False,
-                    include_count=False,
-                )
-                if isinstance(rel_res, dict):
-                    related_deals = [d for d in rel_res.get("deals", []) if _is_clean_related_match(d)][:4]
-
-                # If gender + item type had < 4 matches, relax gender while keeping exact item type
-                if len(related_deals) < 4 and (rel_sub or rel_search) and rel_gender:
-                    rel_res2 = await get_public_deals(
-                        request=request,
-                        category=rel_cat,
-                        sub=rel_sub,
-                        search=rel_search,
-                        gender="",
-                        page=1,
-                        limit=8,
-                        verified_only=False,
-                        include_count=False,
-                    )
-                    if isinstance(rel_res2, dict):
-                        seen_rel = {int(d.get("product_id") or d.get("id") or 0) for d in related_deals}
-                        for d in rel_res2.get("deals", []):
-                            dpid = int(d.get("product_id") or d.get("id") or 0)
-                            if dpid not in seen_rel and _is_clean_related_match(d):
-                                related_deals.append(d)
-                                seen_rel.add(dpid)
-                                if len(related_deals) >= 4:
-                                    break
-            except Exception as e:
-                logger.debug(f"Related deals prefetch note: {e}")
+        related_deals, rel_cat, rel_sub, rel_search, rel_gender, rel_label, related_progressive = await _get_related_deals_bundle(
+            request, product_id, title_str, cat, cache_only=use_cache_only_rel
+        )
 
         rendered_html = render_consumer_template("consumer/deal_detail.html", request, {
             "active_page": "deals",
@@ -4663,25 +4931,30 @@ async def page_deal_detail(request: Request, product_id: int):
             "has_dense_history": detail_data.get("has_dense_history", False),
             "is_brand_new": detail_data.get("is_brand_new", False),
             "related_deals": related_deals,
+            "related_progressive": related_progressive,
             "related_cat": rel_cat,
             "related_sub": rel_sub,
             "related_search": rel_search,
             "related_gender": rel_gender,
             "related_label": rel_label,
             "categories": UNIVERSAL_CATEGORIES
-        }, cache_seconds=300)
+        }, cache_seconds=(30 if related_progressive else 300))
 
-        if rendered_html.status_code == 200 and hasattr(rendered_html, "body"):
+        # Only store SSR HTML once related deals are resolved cleanly (never cache skeleton placeholders)
+        if not related_progressive and rendered_html.status_code == 200 and hasattr(rendered_html, "body"):
             await set_cached_ssr_html(ssr_key, rendered_html.body.decode("utf-8"), ttl=600, stale_ttl=3600)
 
-        # Warm external tracker history in background on real HTTP visits so chart click is instant
-        if (
-            getattr(database, "_pool", None) is not None
-            and bool(getattr(request, "headers", None))
-            and not detail_data.get("has_dense_history")
-            and not await ram_cache.get(f"ext_history_live_v3:{product_id}")
-        ):
-            asyncio.create_task(_warm_live_history_bg(product_id))
+        # Quietly pre-warm related deals & external history in background when progressive miss occurs
+        if getattr(database, "_pool", None) is not None and bool(getattr(request, "headers", None)):
+            if related_progressive:
+                async def _warm_rel_bg():
+                    try:
+                        await _get_related_deals_bundle(request, product_id, title_str, cat, cache_only=False)
+                    except Exception:
+                        pass
+                _bg_task(_warm_rel_bg())
+            if not detail_data.get("has_dense_history") and not await ram_cache.get(f"ext_history_live_v3:{product_id}"):
+                _bg_task(_warm_live_history_bg(product_id))
 
         return rendered_html
     except HTTPException:

@@ -547,37 +547,39 @@ function scrollHomeCarousel(containerId, delta) {
         });
         if (needed.length === 0) return;
 
-        const responses = await Promise.allSettled(
-            needed.map(s => fetch(s.url).then(r => { if (!r.ok) throw new Error('err'); return r.json(); }))
-        );
-        needed.forEach((spec, idx) => {
-            try {
-                const res = responses[idx];
-                const container = document.getElementById(spec.id);
-                if (res.status === 'fulfilled' && res.value && container) {
-                    const rawDeals = (res.value.drops || res.value.deals || res.value.items || []);
-                    const uniqueDeals = [];
-                    for (const d of rawDeals) {
-                        const pid = String(d.product_id || d.id || '');
-                        if (!pid || seenHomePids.has(pid)) continue;
-                        seenHomePids.add(pid);
-                        uniqueDeals.push(d);
-                        if (uniqueDeals.length >= 10) break;
+        // Fetch and render each carousel independently so loaded sections appear immediately
+        await Promise.allSettled(
+            needed.map(async (spec) => {
+                try {
+                    const r = await fetch(spec.url);
+                    if (!r.ok) throw new Error('err');
+                    const data = await r.json();
+                    const container = document.getElementById(spec.id);
+                    if (data && container) {
+                        const rawDeals = (data.drops || data.deals || data.items || []);
+                        const uniqueDeals = [];
+                        for (const d of rawDeals) {
+                            const pid = String(d.product_id || d.id || '');
+                            if (!pid || seenHomePids.has(pid)) continue;
+                            seenHomePids.add(pid);
+                            uniqueDeals.push(d);
+                            if (uniqueDeals.length >= 10) break;
+                        }
+                        const toRender = uniqueDeals.length > 0 ? uniqueDeals : rawDeals.slice(0, 10);
+                        if (toRender.length > 0) {
+                            container.innerHTML = toRender.map(deal =>
+                                `<div class="w-52 sm:w-64 shrink-0 animate-card-in">${createProductCardHtml(deal, { theme: spec.theme })}</div>`
+                            ).join('');
+                            if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+                            if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+                        }
                     }
-                    const toRender = uniqueDeals.length > 0 ? uniqueDeals : rawDeals.slice(0, 10);
-                    if (toRender.length > 0) {
-                        container.innerHTML = toRender.map(deal =>
-                            `<div class="w-52 sm:w-64 shrink-0 animate-card-in">${createProductCardHtml(deal, { theme: spec.theme })}</div>`
-                        ).join('');
-                    }
+                } catch (e) {
+                } finally {
+                    onSectionComplete();
                 }
-            } catch (e) {
-            } finally {
-                onSectionComplete();
-            }
-        });
-        if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
-        if (typeof syncAllWatchlistHearts === 'function') syncAllWatchlistHearts();
+            })
+        );
     })();
 })();
 </script>
