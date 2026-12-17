@@ -180,7 +180,7 @@ def resolve_deal_button_url(
         "flipkart": ("fktr.in", "ekaro.in"),
         "myntra": ("myntr.it", "ekaro.in"),
         "ajio": ("ajiio.in", "ekaro.in"),
-        "nykaa": ("clnk.in",),
+        "nykaa": ("clnk.in", "ekaro.in"),
     }
     allowed_short = _plat_domains.get(plat, ("fktr.in", "myntr.it", "ajiio.in", "clnk.in", "ekaro.in"))
     for candidate in (affiliate_url, tg_raw_url):

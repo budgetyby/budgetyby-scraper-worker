@@ -72,6 +72,8 @@ async def build_cuelinks_url(url: str) -> str:
                     if aff_url:
                         logger.info(f"Generated direct Cuelinks API link: {aff_url}")
                         return aff_url
+                else:
+                    logger.warning(f"Cuelinks API returned HTTP {resp.status_code}: {resp.text[:160]}")
         except Exception as e:
             logger.warning(f"Cuelinks API link generation failed: {e}")
 

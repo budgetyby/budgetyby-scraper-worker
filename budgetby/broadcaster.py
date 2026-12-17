@@ -274,7 +274,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                     WHEN LOWER(p.platform) = 'flipkart' AND (p.affiliate_url ILIKE '%fktr.in%' OR p.affiliate_url ILIKE '%ekaro.in%') THEN 1
                     WHEN LOWER(p.platform) = 'myntra' AND (p.affiliate_url ILIKE '%myntr.it%' OR p.affiliate_url ILIKE '%ekaro.in%') THEN 1
                     WHEN LOWER(p.platform) = 'ajio' AND (p.affiliate_url ILIKE '%ajiio.in%' OR p.affiliate_url ILIKE '%ekaro.in%') THEN 1
-                    WHEN LOWER(p.platform) = 'nykaa' AND p.affiliate_url ILIKE '%clnk.in%' THEN 1
+                    WHEN LOWER(p.platform) = 'nykaa' AND (p.affiliate_url ILIKE '%clnk.in%' OR p.affiliate_url ILIKE '%ekaro.in%') THEN 1
                     ELSE 0
                 END
             ) DESC, d.id DESC
@@ -356,7 +356,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                       ($1 = 'flipkart' AND (p.affiliate_url ILIKE '%fktr.in%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
                       ($1 = 'myntra' AND (p.affiliate_url ILIKE '%myntr.it%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
                       ($1 = 'ajio' AND (p.affiliate_url ILIKE '%ajiio.in%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
-                      ($1 = 'nykaa' AND p.affiliate_url ILIKE '%clnk.in%')
+                      ($1 = 'nykaa' AND (p.affiliate_url ILIKE '%clnk.in%' OR p.affiliate_url ILIKE '%ekaro.in%'))
                   )
                   AND NOT (p.id = ANY($3::bigint[]))
                   AND NOT EXISTS (
@@ -378,7 +378,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                     "flipkart": ("fktr.in", "ekaro.in"),
                     "myntra": ("myntr.it", "ekaro.in"),
                     "ajio": ("ajiio.in", "ekaro.in"),
-                    "nykaa": ("clnk.in",),
+                    "nykaa": ("clnk.in", "ekaro.in"),
                 }.get(store, ())
                 sorted_candidates = sorted(
                     candidates,

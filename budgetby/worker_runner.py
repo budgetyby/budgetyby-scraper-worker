@@ -193,23 +193,80 @@ async def commercial_dispatch_tick():
             r_dc = await session.get(dc_url, headers=headers)
             dc_runs = r_dc.json().get("workflow_runs", []) if r_dc.status_code == 200 else []
 
-            # 1. Exact Daily Commercial Trigger Window ([0, 25] min after scheduled IST slot)
+            # 1. Exact Daily Commercial Trigger Window ([0, 35] min after scheduled IST slot, with 1 fast-preflight retry if <180s failure)
             for slot in candidate_slots:
                 diff_mins = (now_ist - slot).total_seconds() / 60.0
-                if 0.0 <= diff_mins <= 25.0:
+                if 0.0 <= diff_mins <= 35.0:
                     window_start_ist = slot - timedelta(minutes=10)
-                    already_triggered = any(
-                        datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= window_start_ist
-                        for run in dc_runs
+                    slot_runs = [
+                        run for run in dc_runs
+                        if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= window_start_ist
+                    ]
+                    has_active_or_ok = any(
+                        run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
+                        for run in slot_runs
                     )
-                    if not already_triggered:
+                    # Allow at most 1 automatic recovery dispatch if the only run failed cleanly during preflight/setup (<180s)
+                    can_retry_preflight = (
+                        len(slot_runs) == 1
+                        and slot_runs[0].get("conclusion") == "failure"
+                        and slot_runs[0].get("updated_at")
+                        and (
+                            datetime.fromisoformat(slot_runs[0]["updated_at"].replace("Z", "+00:00"))
+                            - datetime.fromisoformat(slot_runs[0]["created_at"].replace("Z", "+00:00"))
+                        ).total_seconds() < 180
+                    )
+                    if (not slot_runs or can_retry_preflight) and not has_active_or_ok:
                         disp_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/daily_commercial.yml/dispatches"
                         dr = await session.post(disp_url, headers=headers, json={"ref": "main", "inputs": {"check_auth_only": "false"}})
                         logger.info(f"🎬 [CLOUD SCHEDULER] Dispatched daily_commercial.yml for {slot.strftime('%H:%M IST')} slot at {now_ist.strftime('%H:%M IST')}: status={dr.status_code}")
                         return
 
-            # 2. 90-Min Keepalive Trigger (avoid colliding with [slot-20m, slot+30m] commercial window)
-            in_quiet_window = any(-20.0 <= (now_ist - slot).total_seconds() / 60.0 <= 30.0 for slot in candidate_slots)
+            # 2. Exact 6-Hour Top-10 Deals Carousel Trigger (1 AM, 7 AM, 1 PM, 7 PM IST)
+            carousel_slots = []
+            for day_off in (-1, 0, 1):
+                base_day = (now_ist + timedelta(days=day_off)).replace(hour=0, minute=0, second=0, microsecond=0)
+                for h_ist in (1, 7, 13, 19):
+                    carousel_slots.append(base_day.replace(hour=h_ist))
+
+            ec_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/evening_deals_carousel.yml/runs?per_page=8"
+            r_ec = await session.get(ec_url, headers=headers)
+            ec_runs = r_ec.json().get("workflow_runs", []) if r_ec.status_code == 200 else []
+            ec_busy = any(run.get("status") in ("in_progress", "queued") for run in ec_runs)
+
+            if not ec_busy:
+                for cslot in carousel_slots:
+                    cdiff_mins = (now_ist - cslot).total_seconds() / 60.0
+                    # Wait 1.5 mins for native GitHub cron, then auto-dispatch if missed (up to 150m catchup window)
+                    if 1.5 <= cdiff_mins <= 150.0:
+                        cwin_start = cslot - timedelta(minutes=15)
+                        slot_ec_runs = [
+                            run for run in ec_runs
+                            if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= cwin_start
+                        ]
+                        has_ec_active_or_ok = any(
+                            run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
+                            for run in slot_ec_runs
+                        )
+                        can_retry_ec_preflight = (
+                            len(slot_ec_runs) == 1
+                            and slot_ec_runs[0].get("conclusion") == "failure"
+                            and slot_ec_runs[0].get("updated_at")
+                            and (
+                                datetime.fromisoformat(slot_ec_runs[0]["updated_at"].replace("Z", "+00:00"))
+                                - datetime.fromisoformat(slot_ec_runs[0]["created_at"].replace("Z", "+00:00"))
+                            ).total_seconds() < 120
+                        )
+                        if (not slot_ec_runs or can_retry_ec_preflight) and not has_ec_active_or_ok:
+                            disp_ec = f"https://api.github.com/repos/{target_repo}/actions/workflows/evening_deals_carousel.yml/dispatches"
+                            er = await session.post(disp_ec, headers=headers, json={"ref": "main", "inputs": {"mode": "publish"}})
+                            logger.info(f"🖼️ [CLOUD SCHEDULER] Dispatched evening_deals_carousel.yml for {cslot.strftime('%H:%M IST')} slot at {now_ist.strftime('%H:%M IST')}: status={er.status_code}")
+                            return
+
+            # 3. 90-Min Keepalive Trigger (avoid colliding with daily commercial or 6h carousel windows)
+            in_quiet_window = any(-20.0 <= (now_ist - slot).total_seconds() / 60.0 <= 30.0 for slot in candidate_slots) or any(
+                -15.0 <= (now_ist - cslot).total_seconds() / 60.0 <= 25.0 for cslot in carousel_slots
+            )
             if not in_quiet_window:
                 sk_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/cloud_session_keeper.yml/runs?per_page=5"
                 r_sk = await session.get(sk_url, headers=headers)

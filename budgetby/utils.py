@@ -61,6 +61,7 @@ SQL_AFFILIATE_PRIORITY_ORDER = (
     "(CASE WHEN p.affiliate_url ILIKE '%fktr.in%' "
     "OR p.affiliate_url ILIKE '%myntr.it%' "
     "OR p.affiliate_url ILIKE '%ajiio.in%' "
+    "OR p.affiliate_url ILIKE '%ekaro.in%' "
     "OR p.affiliate_url ILIKE '%clnk.in%' "
     "OR p.affiliate_url ILIKE '%linksredirect.com%' "
     "OR p.affiliate_url ILIKE '%affgrowth%' "
