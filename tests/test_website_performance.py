@@ -343,5 +343,67 @@ class TestWebsitePerformance(unittest.TestCase):
             self.assertIn("hasDenseHistory: true", resp.text)
             self.assertIn("1 Dec 2026", resp.text)
 
+    def test_service_worker_speculation_rules_and_etag_304(self):
+        """Verify /sw.js root scope headers, Speculation Rules, and weak ETag 304 fast revalidation."""
+        sw_resp = self.client.get("/sw.js")
+        self.assertEqual(sw_resp.status_code, 200)
+        self.assertIn("application/javascript", sw_resp.headers.get("content-type", ""))
+        self.assertEqual(sw_resp.headers.get("service-worker-allowed"), "/")
+        self.assertIn("budgetby-pages-v1", sw_resp.text)
+
+        from pathlib import Path
+        layout_html = Path("budgetby/dashboard/templates/consumer/layout.html").read_text(encoding="utf-8")
+        self.assertIn('type="speculationrules"', layout_html)
+        self.assertIn("/static/app.js?v=9", layout_html)
+
+        with patch("budgetby.dashboard.app.get_public_price_drops", new_callable=AsyncMock, return_value={"drops": []}), \
+             patch("budgetby.dashboard.app.get_public_deals", new_callable=AsyncMock, return_value={"deals": []}), \
+             patch("budgetby.dashboard.app.get_public_stats", new_callable=AsyncMock, return_value={}):
+            r1 = self.client.get("/")
+            self.assertEqual(r1.status_code, 200)
+            etag = r1.headers.get("etag")
+            self.assertTrue(etag)
+            r304 = self.client.get("/", headers={"If-None-Match": f"W/{etag}"})
+            self.assertEqual(r304.status_code, 304)
+
+    def test_history_live_patches_cached_deal_detail_without_extra_db_fetch(self):
+        """Fetching history-live patches cached deal_detail JSON in-place so reloads avoid DB re-queries."""
+        prod_row = {
+            "id": 501, "product_id": 501, "platform": "amazon", "platform_id": "B0501",
+            "title": "Wireless Keyboard", "category": "electronics",
+            "product_url": "https://www.amazon.in/dp/B0501", "affiliate_url": "https://amazon.in/dp/B0501?tag=x",
+            "image_url": "", "current_price": 1499.0, "previous_price": 1999.0,
+            "mrp": 2499.0, "median_30d_price": 1799.0, "min_30d": 1499.0,
+            "min_60d": 1499.0, "min_90d": 1499.0, "min_120d": 1499.0,
+            "all_time_low": 1499.0, "rating": 4.4, "review_count": 200,
+            "in_stock": True, "status": "ACTIVE", "last_checked": None,
+            "last_price_change": None, "created_at": None,
+            "deal_id": 901, "deal_type": "atl", "badge": "ATL",
+            "posted_price": 1499.0, "posted_mrp": 2499.0, "savings_amount": 1000.0,
+            "savings_pct": 40.0, "deal_score": 82.0, "posted_at": None,
+        }
+        fake_live = {
+            "points": [{"date": "2026-10-01", "price": 1999.0}, {"date": "2026-12-01", "price": 1499.0}],
+            "lowest_price": 1499.0, "min_30d": 1499.0, "min_90d": 1499.0,
+        }
+        with patch("budgetby.database.fetchrow", new_callable=AsyncMock, return_value=prod_row) as mock_fetchrow, \
+             patch("budgetby.dashboard.app.get_public_deals", new_callable=AsyncMock, return_value={"deals": []}), \
+             patch("budgetby.engine.price_history_puller.pull_and_sync_price_history", new_callable=AsyncMock, return_value=fake_live):
+            # Initial open warms deal_detail:501
+            self.assertEqual(self.client.get("/deal/501").status_code, 200)
+            calls_after_open = mock_fetchrow.call_count
+
+            # History-live pulls once and patches deal_detail:501 in-place
+            h_res = self.client.get("/api/public/deal/501/history-live")
+            self.assertEqual(h_res.status_code, 200)
+            calls_after_hist = mock_fetchrow.call_count
+
+            # Reloading /deal/501 must NOT re-query prod_row from DB!
+            reload_res = self.client.get("/deal/501")
+            self.assertEqual(reload_res.status_code, 200)
+            self.assertIn("hasDenseHistory: true", reload_res.text)
+            self.assertEqual(mock_fetchrow.call_count, calls_after_hist)
+            self.assertGreaterEqual(calls_after_hist, calls_after_open)
+
 if __name__ == "__main__":
     unittest.main()

@@ -1091,42 +1091,82 @@ function createProductCardHtml(deal, options = '') {
     `;
 }
 
-// Intent-Debounced Prefetcher: waits 120ms hover intent and caps prefetches to cut wasted bandwidth
+// Intent-Debounced Prefetcher + SW Instant Shell Warmup
 (function initInstantHoverPrefetch() {
-    if (navigator.connection && navigator.connection.saveData) return;
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+        }, { once: true });
+    }
+
+    const saveData = Boolean(navigator.connection && navigator.connection.saveData);
     const prefetchedUrls = new Set();
     let hoverTimer = null;
-    function prefetchLink(href) {
-        if (!href || href.startsWith('#') || href.startsWith('javascript:') || prefetchedUrls.has(href) || prefetchedUrls.size >= 6) return;
+
+    function prefetchLink(href, silentFetch = true) {
+        if (saveData || !href || href.startsWith('#') || href.startsWith('javascript:')) return;
         try {
             const url = new URL(href, window.location.origin);
             if (url.origin !== window.location.origin) return;
-            if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/pnther/')) return;
-            prefetchedUrls.add(href);
+            if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/pnther/') || url.pathname.startsWith('/admin')) return;
+            const norm = url.pathname + url.search;
+            if (prefetchedUrls.has(norm) || prefetchedUrls.size >= 24) return;
+            prefetchedUrls.add(norm);
+
             const link = document.createElement('link');
             link.rel = 'prefetch';
-            link.href = href;
+            link.href = norm;
             link.as = 'document';
             document.head.appendChild(link);
+
+            if (silentFetch && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                fetch(norm, {
+                    priority: 'low',
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'text/html' }
+                }).catch(() => {});
+            }
         } catch(e) {}
     }
 
-    document.addEventListener('mouseover', function(e) {
-        const a = e.target.closest('a');
-        if (!a || !a.href) return;
-        if (hoverTimer) clearTimeout(hoverTimer);
-        const href = a.getAttribute('href') || a.href;
-        hoverTimer = setTimeout(() => prefetchLink(href), 120);
-    }, { passive: true });
+    if (!saveData) {
+        document.addEventListener('mouseover', function(e) {
+            const a = e.target.closest('a');
+            if (!a || !a.href) return;
+            if (hoverTimer) clearTimeout(hoverTimer);
+            const href = a.getAttribute('href') || a.href;
+            hoverTimer = setTimeout(() => prefetchLink(href), 65);
+        }, { passive: true });
 
-    document.addEventListener('mouseout', function() {
-        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
-    }, { passive: true });
+        document.addEventListener('mouseout', function() {
+            if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        }, { passive: true });
 
-    document.addEventListener('touchstart', function(e) {
-        const a = e.target.closest('a');
-        if (a && a.href) prefetchLink(a.getAttribute('href') || a.href);
-    }, { passive: true });
+        document.addEventListener('touchstart', function(e) {
+            const a = e.target.closest('a');
+            if (a && a.href) prefetchLink(a.getAttribute('href') || a.href);
+        }, { passive: true });
+
+        // Warm core storefront navigation hubs in SW cache right after page goes idle (0 DB cost on Render)
+        window.addEventListener('load', function() {
+            try {
+                if (sessionStorage.getItem('bb_hubs_warmed_v1')) return;
+                const scheduleIdle = window.requestIdleCallback || ((fn) => setTimeout(fn, 700));
+                scheduleIdle(() => {
+                    try {
+                        if (document.visibilityState !== 'visible') return;
+                        sessionStorage.setItem('bb_hubs_warmed_v1', '1');
+                        const cur = window.location.pathname + window.location.search;
+                        ['/', '/deals', '/drops', '/all-time-lows', '/stores'].forEach((hub, idx) => {
+                            if (hub !== cur) {
+                                setTimeout(() => prefetchLink(hub, true), idx * 140);
+                            }
+                        });
+                    } catch(e) {}
+                });
+            } catch(e) {}
+        }, { once: true });
+    }
 
     // Immediate visual progress bar on internal page navigation (gives instant responsiveness on click)
     document.addEventListener('click', function(e) {

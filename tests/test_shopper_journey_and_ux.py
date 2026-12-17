@@ -360,7 +360,7 @@ class TestShopperJourneyAndUX(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("% DROP", app_js)
         self.assertNotIn("${discPct}% OFF</span>`;", app_js)
         layout_html = Path("budgetby/dashboard/templates/consumer/layout.html").read_text(encoding="utf-8")
-        self.assertIn("/static/app.js?v=8", layout_html)
+        self.assertIn("/static/app.js?v=9", layout_html)
 
     async def test_14_price_history_chart_clarity_and_atl_date(self):
         """Verify ATL date formatting and uncluttered chart rendering configuration."""

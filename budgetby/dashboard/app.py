@@ -10,6 +10,7 @@ import ipaddress
 import secrets
 import hmac
 import hashlib
+import gzip
 from urllib.parse import quote
 from fastapi import FastAPI, Query, HTTPException, Request, Depends, Response, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
@@ -149,6 +150,23 @@ async def favicon_ico():
 @app.get("/apple-touch-icon.png", include_in_schema=False)
 async def apple_touch_icon():
     return _serve_static_asset("apple-touch-icon.png", "image/png")
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker_js():
+    """Serve root-scoped Service Worker for instant 0ms reload and navigation caching."""
+    asset_path = os.path.join(static_dir, "sw.js")
+    if not os.path.exists(asset_path):
+        raise HTTPException(status_code=404, detail="Service worker not found")
+    with open(asset_path, "rb") as f:
+        return Response(
+            content=f.read(),
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "Service-Worker-Allowed": "/",
+            },
+        )
 
 
 @app.get("/api/broadcaster/status")
@@ -3507,9 +3525,27 @@ async def api_public_deal_history_live(product_id: int):
 
         ttl = 21600 if (res and (len(pts) >= 2 or res.get("keepa_graph_url"))) else 1800
         await ram_cache.set(cache_key, res, ttl=ttl)
-        # Invalidate shallow deal_detail SSR & JSON cache so next open renders dense history immediately
+        # Patch cached deal_detail JSON in-place so reloads avoid re-querying DB while upgrading chart SSR
         if len(pts) >= 2 or res.get("keepa_graph_url"):
-            await ram_cache.delete(f"deal_detail:{product_id}")
+            cached_detail = await ram_cache.get(f"deal_detail:{product_id}")
+            if isinstance(cached_detail, dict) and isinstance(cached_detail.get("product"), dict):
+                if len(pts) >= 2:
+                    cached_detail["price_history"] = pts
+                    cached_detail["history_count"] = len(pts)
+                cached_detail["has_dense_history"] = True
+                cached_detail["is_brand_new"] = False
+                p_obj = cached_detail["product"]
+                if res.get("lowest_price"):
+                    p_obj["all_time_low"] = res["lowest_price"]
+                if res.get("min_30d"):
+                    p_obj["min_30d"] = res["min_30d"]
+                if res.get("min_90d"):
+                    p_obj["min_90d"] = res["min_90d"]
+                if res.get("atl_date"):
+                    p_obj["atl_date"] = res["atl_date"]
+                if res.get("keepa_graph_url"):
+                    p_obj["keepa_graph_url"] = res["keepa_graph_url"]
+                await ram_cache.set(f"deal_detail:{product_id}", cached_detail, ttl=1800, stale_ttl=3600)
             await ram_cache.delete(f"ssr_html:deal_detail:{product_id}")
         return res
 
@@ -4040,17 +4076,63 @@ async def _revalidate_ssr_key(key: str):
     finally:
         _revalidating_keys.discard(key)
 
+_SSR_GZ_CACHE: dict[str, tuple[str, bytes, bytes]] = {}
+
+
+def _get_or_build_html_bundle(html_content: str) -> tuple[str, bytes, bytes]:
+    """Caches MD5 ETag and pre-gzipped bytes for hot SSR strings to skip per-request CPU."""
+    cache_id = f"{len(html_content)}:{hash(html_content)}"
+    entry = _SSR_GZ_CACHE.get(cache_id)
+    if entry is not None:
+        return entry
+    raw_bytes = html_content.encode("utf-8")
+    etag = hashlib.md5(raw_bytes).hexdigest()
+    gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+    bundle = (etag, raw_bytes, gz_bytes)
+    if len(_SSR_GZ_CACHE) > 200:
+        _SSR_GZ_CACHE.clear()
+    _SSR_GZ_CACHE[cache_id] = bundle
+    return bundle
+
+
 def make_html_response(request: Request, html_content: str, cache_seconds: int = 60, status_code: int = 200) -> Response:
-    etag = hashlib.md5(html_content.encode("utf-8")).hexdigest()
-    client_etag = request.headers.get("if-none-match", "").strip('"')
+    etag, raw_bytes, gz_bytes = _get_or_build_html_bundle(html_content)
+    raw_inm = request.headers.get("if-none-match", "") if (request and hasattr(request, "headers")) else ""
+    inm_raw = raw_inm.strip() if isinstance(raw_inm, str) else ""
+    inm_tokens = [tok.strip() for tok in inm_raw.split(",") if tok.strip()]
+    matched_etag = False
+    for tok in inm_tokens:
+        clean_tok = tok[2:] if tok.startswith(("W/", "w/")) else tok
+        if clean_tok.strip('"') == etag:
+            matched_etag = True
+            break
+
     headers = {
         "ETag": f'"{etag}"',
-        "Cache-Control": f"public, max-age={cache_seconds}, stale-while-revalidate=600",
+        "Cache-Control": f"public, max-age={cache_seconds}, stale-while-revalidate=1800",
         "Vary": "Accept-Encoding"
     }
-    if client_etag and client_etag == etag:
+    if matched_etag:
         return Response(status_code=304, headers=headers)
-    return HTMLResponse(content=html_content, status_code=status_code, headers=headers)
+    raw_ae = request.headers.get("accept-encoding", "") if (request and hasattr(request, "headers")) else ""
+    accept_enc = raw_ae.lower() if isinstance(raw_ae, str) else ""
+    if status_code == 200 and "gzip" in accept_enc:
+        gz_headers = dict(headers)
+        gz_headers["Content-Encoding"] = "gzip"
+        res = Response(content=gz_bytes, status_code=200, media_type="text/html; charset=utf-8", headers=gz_headers)
+    else:
+        res = Response(content=raw_bytes, status_code=status_code, media_type="text/html; charset=utf-8", headers=headers)
+    res._raw_html_str = html_content
+    return res
+
+
+def _extract_resp_html(resp: Response) -> str:
+    raw = getattr(resp, "_raw_html_str", None)
+    if isinstance(raw, str):
+        return raw
+    if resp.headers.get("content-encoding") == "gzip":
+        return gzip.decompress(resp.body).decode("utf-8")
+    return resp.body.decode("utf-8")
 
 def render_consumer_template(template_name: str, request: Request, context: dict = None, cache_seconds: int = 60, status_code: int = 200) -> Response:
     if context is None:
@@ -4271,6 +4353,11 @@ async def ssr_prewarm_loop():
                 page_deals(dummy_req, page=1, limit=24, verified_only=False),
                 page_stores(dummy_req),
                 get_public_categories(),
+                page_deals(dummy_req, page=1, limit=24, category="fashion"),
+                page_deals(dummy_req, page=1, limit=24, category="electronics"),
+                page_deals(dummy_req, page=1, limit=24, category="beauty"),
+                page_deals(dummy_req, page=1, limit=24, category="home"),
+                page_deals(dummy_req, page=1, limit=24, category="footwear"),
             ]
             if cycle % 3 == 0:
                 warm_tasks.append(_warm_deal_page_and_cats(dummy_req))
@@ -4338,7 +4425,7 @@ async def page_drops(
         "current_sort": sort_str
     }, cache_seconds=(10 if progressive_loading else 240))
     if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
-        await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=900, stale_ttl=3600)
+        await set_cached_ssr_html(ssr_key, _extract_resp_html(resp), ttl=900, stale_ttl=3600)
     return resp
 
 @app.get("/deals", response_class=HTMLResponse)
@@ -4448,7 +4535,7 @@ async def page_deals(
         "current_min_rating": min_rating_val
     }, cache_seconds=(10 if progressive_loading else ssr_ttl))
     if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
-        await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=ssr_ttl, stale_ttl=ssr_stale)
+        await set_cached_ssr_html(ssr_key, _extract_resp_html(resp), ttl=ssr_ttl, stale_ttl=ssr_stale)
     return resp
 
 @app.get("/all-time-lows", response_class=HTMLResponse)
@@ -4524,7 +4611,7 @@ async def page_atl(
         "current_sort": sort_str
     }, cache_seconds=(10 if progressive_loading else 240))
     if not progressive_loading and resp.status_code == 200 and hasattr(resp, "body"):
-        await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=900, stale_ttl=3600)
+        await set_cached_ssr_html(ssr_key, _extract_resp_html(resp), ttl=900, stale_ttl=3600)
     return resp
 
 @app.get("/stores", response_class=HTMLResponse)
@@ -4561,7 +4648,7 @@ async def page_stores(request: Request, platform: str = ""):
         cache_seconds=300
     )
     if resp.status_code == 200 and hasattr(resp, "body"):
-        await set_cached_ssr_html(ssr_key, resp.body.decode("utf-8"), ttl=300)
+        await set_cached_ssr_html(ssr_key, _extract_resp_html(resp), ttl=300)
     return resp
 
 
@@ -4756,7 +4843,7 @@ async def _get_related_deals_bundle(
                           AND LOWER(p.category) = ANY($1::text[])
                           AND p.id != $2
                         ORDER BY p.id DESC
-                        LIMIT 3500
+                        LIMIT 1000
                     )
                     SELECT
                         d.id as deal_id,
@@ -4942,7 +5029,7 @@ async def page_deal_detail(request: Request, product_id: int):
 
         # Only store SSR HTML once related deals are resolved cleanly (never cache skeleton placeholders)
         if not related_progressive and rendered_html.status_code == 200 and hasattr(rendered_html, "body"):
-            await set_cached_ssr_html(ssr_key, rendered_html.body.decode("utf-8"), ttl=600, stale_ttl=3600)
+            await set_cached_ssr_html(ssr_key, _extract_resp_html(rendered_html), ttl=600, stale_ttl=3600)
 
         # Quietly pre-warm related deals & external history in background when progressive miss occurs
         if getattr(database, "_pool", None) is not None and bool(getattr(request, "headers", None)):
