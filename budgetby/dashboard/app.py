@@ -1618,7 +1618,7 @@ async def redirect_to_deal(product_id: int):
             "flipkart": ("fktr.in", "ekaro.in"),
             "myntra": ("myntr.it", "ekaro.in"),
             "ajio": ("ajiio.in", "ekaro.in"),
-            "nykaa": ("clnk.in", "linksredirect.com"),
+            "nykaa": ("clnk.in", "ekaro.in", "linksredirect.com"),
         }
         allowed_doms = _plat_short.get(platform, ())
         for candidate in (aff_url,):
@@ -1627,7 +1627,7 @@ async def redirect_to_deal(product_id: int):
                 if allowed_doms and any(domain in cand_lower for domain in allowed_doms):
                     if is_safe_redirect_url(candidate):
                         return RedirectResponse(url=candidate, status_code=307)
-                elif platform in ("flipkart", "myntra", "ajio") and ("affgrowth" in cand_lower and "5549565" in cand_lower):
+                elif platform in ("flipkart", "myntra", "ajio", "nykaa") and ("affgrowth" in cand_lower and "5549565" in cand_lower):
                     if is_safe_redirect_url(candidate):
                         return RedirectResponse(url=candidate, status_code=307)
 
@@ -1704,7 +1704,7 @@ async def _background_convert_top_deals(limit: int = 100):
                         logger.info(f"✨ [BATCH CONVERTED] Prod {pid} [{plat}] ➔ {new_url}")
                 elif plat == "nykaa":
                     new_url = await convert_url_via_cuelinks_bot(url, timeout=6.0)
-                    if new_url and new_url != url and "clnk.in" in new_url.lower():
+                    if new_url and new_url != url and ("clnk.in" in new_url.lower() or "ekaro.in" in new_url.lower()):
                         pending_updates.append((new_url, pid))
                         converted_count += 1
                         logger.info(f"✨ [BATCH CONVERTED] Prod {pid} [NYKAA] ➔ {new_url}")
@@ -2178,7 +2178,10 @@ async def submit_product_review(request: Request):
                 $6, 'ACTIVE', 1, NOW(), '2000-01-01'::timestamptz
             )
             ON CONFLICT (platform, platform_id) DO UPDATE 
-            SET priority_tier = 1, next_check = NOW(), last_checked = '2000-01-01'::timestamptz
+            SET priority_tier = 1,
+                next_check = NOW(),
+                last_checked = '2000-01-01'::timestamptz,
+                affiliate_url = COALESCE(NULLIF(products.affiliate_url, ''), EXCLUDED.affiliate_url)
             RETURNING id;
         """, plat, platform_id, clean_title, url, aff_url, float(observed_price) if observed_price else 0)
 

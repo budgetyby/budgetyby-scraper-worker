@@ -161,7 +161,9 @@ async def run_store_recheck(
                 await database.execute(
                     """
                     UPDATE products
-                    SET last_checked = NOW(),
+                    SET in_stock = TRUE,
+                        status = 'ACTIVE',
+                        last_checked = NOW(),
                         next_check = NOW() + INTERVAL '12 hours'
                     WHERE id = ANY($1::bigint[]);
                     """,
@@ -185,6 +187,7 @@ async def run_store_recheck(
                     """
                     UPDATE products
                     SET in_stock = FALSE,
+                        status = 'TEMP_OOS',
                         last_checked = NOW(),
                         next_check = NOW() + INTERVAL '48 hours'
                     WHERE id = ANY($1::bigint[]);
@@ -212,6 +215,7 @@ async def run_store_recheck(
                         current_price = $2,
                         mrp = $3,
                         in_stock = TRUE,
+                        status = 'ACTIVE',
                         all_time_low = $4,
                         min_30d = $5,
                         min_90d = $6,

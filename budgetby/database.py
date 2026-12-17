@@ -122,6 +122,13 @@ async def upsert_product(data: dict) -> int:
     """
     platform = str(data.get("platform") or "").strip().lower()
     p_url = str(data.get("product_url") or "").strip()
+    if platform == "myntra" and p_url.lower().startswith("https://myntra.com/"):
+        p_url = "https://www.myntra.com/" + p_url[len("https://myntra.com/"):]
+    elif platform == "flipkart" and p_url:
+        import re as _re
+        m_fk = _re.search(r'[?&]pid=([A-Z0-9]{10,22})', p_url, _re.IGNORECASE)
+        if m_fk and ("shopsy.in" in p_url.lower() or "dl.flipkart.com" in p_url.lower()):
+            p_url = f"https://www.flipkart.com/product/p/itm?pid={m_fk.group(1).upper()}"
 
     # Automated title sanitizer: if title is missing or generic, derive from URL slug
     title = data.get("title") or ""
@@ -167,9 +174,36 @@ async def upsert_product(data: dict) -> int:
             LIMIT 1;
         """, platform, p_url, title)
 
+    aff_url = str(data.get("affiliate_url") or "").strip()
+    from budgetby.utils import is_monetized_affiliate_url
+    if not is_monetized_affiliate_url(aff_url):
+        target_to_monetize = p_url or aff_url or ""
+        plat_lower = (platform or "").lower()
+        if plat_lower == "amazon" and target_to_monetize:
+            from budgetby.affiliate.amazon_links import extract_asin, build_affiliate_url
+            asin = extract_asin(target_to_monetize)
+            if asin:
+                aff_url = build_affiliate_url(asin)
+            else:
+                tag = getattr(config, "AMAZON_ASSOCIATE_TAG", "dealpulse21-21")
+                sep = "&" if "?" in target_to_monetize else "?"
+                aff_url = f"{target_to_monetize}{sep}tag={tag}"
+        elif plat_lower in ("flipkart", "myntra", "ajio") and target_to_monetize:
+            try:
+                from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
+                aff_url = build_earnkaro_url_sync(target_to_monetize)
+            except Exception:
+                aff_url = target_to_monetize
+        elif plat_lower == "nykaa" and target_to_monetize:
+            try:
+                from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
+                aff_url = build_cuelinks_url_sync(target_to_monetize)
+            except Exception:
+                aff_url = target_to_monetize
+
     if existing:
         existing_id = existing["id"]
-        # Update existing record instead of creating duplicate
+        # Update existing record instead of creating duplicate; never leave empty affiliate_url
         await execute("""
             UPDATE products SET
                 current_price = COALESCE($2, current_price),
@@ -182,28 +216,28 @@ async def upsert_product(data: dict) -> int:
                       OR (LOWER(platform) = 'flipkart' AND ($7 ILIKE '%fktr.in%' OR $7 ILIKE '%ekaro.in%'))
                       OR (LOWER(platform) = 'myntra' AND ($7 ILIKE '%myntr.it%' OR $7 ILIKE '%ekaro.in%'))
                       OR (LOWER(platform) = 'ajio' AND ($7 ILIKE '%ajiio.in%' OR $7 ILIKE '%ekaro.in%'))
-                      OR (LOWER(platform) = 'nykaa' AND $7 ILIKE '%clnk.in%')
+                      OR (LOWER(platform) = 'nykaa' AND ($7 ILIKE '%clnk.in%' OR $7 ILIKE '%ekaro.in%'))
                     THEN $7
                     WHEN (LOWER(platform) = 'amazon' AND (products.affiliate_url ILIKE '%dealpulse21-21%' OR products.affiliate_url ILIKE '%amzn.to%'))
                       OR (LOWER(platform) = 'flipkart' AND (products.affiliate_url ILIKE '%fktr.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                       OR (LOWER(platform) = 'myntra' AND (products.affiliate_url ILIKE '%myntr.it%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                       OR (LOWER(platform) = 'ajio' AND (products.affiliate_url ILIKE '%ajiio.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
-                      OR (LOWER(platform) = 'nykaa' AND products.affiliate_url ILIKE '%clnk.in%')
+                      OR (LOWER(platform) = 'nykaa' AND (products.affiliate_url ILIKE '%clnk.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                     THEN products.affiliate_url
-                    WHEN (LOWER(platform) IN ('flipkart', 'myntra', 'ajio') AND $7 ILIKE '%affgrowth%' AND $7 ILIKE '%5549565%')
+                    WHEN (LOWER(platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa') AND $7 ILIKE '%affgrowth%' AND $7 ILIKE '%5549565%')
                       OR (LOWER(platform) = 'nykaa' AND $7 ILIKE '%linksredirect.com%' AND $7 ILIKE '%314807%')
                     THEN $7
-                    WHEN (LOWER(platform) IN ('flipkart', 'myntra', 'ajio') AND products.affiliate_url ILIKE '%affgrowth%' AND products.affiliate_url ILIKE '%5549565%')
+                    WHEN (LOWER(platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa') AND products.affiliate_url ILIKE '%affgrowth%' AND products.affiliate_url ILIKE '%5549565%')
                       OR (LOWER(platform) = 'nykaa' AND products.affiliate_url ILIKE '%linksredirect.com%' AND products.affiliate_url ILIKE '%314807%')
                     THEN products.affiliate_url
-                    ELSE COALESCE($7, products.affiliate_url)
+                    ELSE COALESCE(NULLIF($7, ''), NULLIF(products.affiliate_url, ''), $7)
                 END,
                 in_stock = COALESCE($8, in_stock),
                 last_checked = NOW(),
                 all_time_low = COALESCE(LEAST(COALESCE($2, all_time_low), all_time_low), $2)
             WHERE id = $1;
         """, existing_id, cur_price, mrp_val, data.get("rating"), data.get("review_count"), 
-             data.get("image_url"), data.get("affiliate_url"), data.get("in_stock", True))
+             data.get("image_url"), aff_url or None, data.get("in_stock", True))
         
         if cur_price and cur_price > 0:
             try:
@@ -218,28 +252,6 @@ async def upsert_product(data: dict) -> int:
         except Exception:
             pass
         return existing_id
-
-    aff_url = data.get("affiliate_url") or p_url
-    from budgetby.utils import is_monetized_affiliate_url
-    if not is_monetized_affiliate_url(aff_url):
-        target_to_monetize = p_url or aff_url or ""
-        plat_lower = (platform or "").lower()
-        if plat_lower == "amazon" and target_to_monetize:
-            tag = getattr(config, "AMAZON_ASSOCIATE_TAG", "dealpulse21-21")
-            sep = "&" if "?" in target_to_monetize else "?"
-            aff_url = f"{target_to_monetize}{sep}tag={tag}"
-        elif plat_lower in ("flipkart", "myntra", "ajio") and target_to_monetize:
-            try:
-                from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
-                aff_url = build_earnkaro_url_sync(target_to_monetize)
-            except Exception:
-                pass
-        elif plat_lower == "nykaa" and target_to_monetize:
-            try:
-                from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-                aff_url = build_cuelinks_url_sync(target_to_monetize)
-            except Exception:
-                pass
 
     # If product does not exist, insert cleanly
     row = await fetchrow("""
@@ -263,18 +275,18 @@ async def upsert_product(data: dict) -> int:
                   OR (LOWER(products.platform) = 'flipkart' AND (EXCLUDED.affiliate_url ILIKE '%fktr.in%' OR EXCLUDED.affiliate_url ILIKE '%ekaro.in%'))
                   OR (LOWER(products.platform) = 'myntra' AND (EXCLUDED.affiliate_url ILIKE '%myntr.it%' OR EXCLUDED.affiliate_url ILIKE '%ekaro.in%'))
                   OR (LOWER(products.platform) = 'ajio' AND (EXCLUDED.affiliate_url ILIKE '%ajiio.in%' OR EXCLUDED.affiliate_url ILIKE '%ekaro.in%'))
-                  OR (LOWER(products.platform) = 'nykaa' AND EXCLUDED.affiliate_url ILIKE '%clnk.in%')
+                  OR (LOWER(products.platform) = 'nykaa' AND (EXCLUDED.affiliate_url ILIKE '%clnk.in%' OR EXCLUDED.affiliate_url ILIKE '%ekaro.in%'))
                 THEN EXCLUDED.affiliate_url
                 WHEN (LOWER(products.platform) = 'amazon' AND (products.affiliate_url ILIKE '%dealpulse21-21%' OR products.affiliate_url ILIKE '%amzn.to%'))
                   OR (LOWER(products.platform) = 'flipkart' AND (products.affiliate_url ILIKE '%fktr.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                   OR (LOWER(products.platform) = 'myntra' AND (products.affiliate_url ILIKE '%myntr.it%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                   OR (LOWER(products.platform) = 'ajio' AND (products.affiliate_url ILIKE '%ajiio.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
-                  OR (LOWER(products.platform) = 'nykaa' AND products.affiliate_url ILIKE '%clnk.in%')
+                  OR (LOWER(products.platform) = 'nykaa' AND (products.affiliate_url ILIKE '%clnk.in%' OR products.affiliate_url ILIKE '%ekaro.in%'))
                 THEN products.affiliate_url
-                WHEN (LOWER(products.platform) IN ('flipkart', 'myntra', 'ajio') AND EXCLUDED.affiliate_url ILIKE '%affgrowth%' AND EXCLUDED.affiliate_url ILIKE '%5549565%')
+                WHEN (LOWER(products.platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa') AND EXCLUDED.affiliate_url ILIKE '%affgrowth%' AND EXCLUDED.affiliate_url ILIKE '%5549565%')
                   OR (LOWER(products.platform) = 'nykaa' AND EXCLUDED.affiliate_url ILIKE '%linksredirect.com%' AND EXCLUDED.affiliate_url ILIKE '%314807%')
                 THEN EXCLUDED.affiliate_url
-                WHEN (LOWER(products.platform) IN ('flipkart', 'myntra', 'ajio') AND products.affiliate_url ILIKE '%affgrowth%' AND products.affiliate_url ILIKE '%5549565%')
+                WHEN (LOWER(products.platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa') AND products.affiliate_url ILIKE '%affgrowth%' AND products.affiliate_url ILIKE '%5549565%')
                   OR (LOWER(products.platform) = 'nykaa' AND products.affiliate_url ILIKE '%linksredirect.com%' AND products.affiliate_url ILIKE '%314807%')
                 THEN products.affiliate_url
                 ELSE COALESCE(EXCLUDED.affiliate_url, products.affiliate_url)

@@ -716,54 +716,25 @@ class PostingQueue:
                 if mrp > 0 and price > 0 and ((mrp - price) / mrp) < min_discount and deal_type != "price_drop":
                     return
 
-                # URL handling
+                # URL handling (unified via cloud_scraper.get_or_create_affiliate_link so wrapped URLs unwrap cleanly & persist)
                 orig_aff = product.get("affiliate_url") or ""
-                url = orig_aff or product.get("product_url") or product.get("url", "")
-                if platform == "amazon" and url:
-                    url = _apply_amazon_tag(url)
-                    product["affiliate_url"] = url
-                    if pid and url != orig_aff:
-                        try:
-                            await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", url, pid)
-                        except Exception as e:
-                            logger.debug(f"Amazon affiliate_url update note: {e}")
-
-                elif platform in ("flipkart", "myntra", "ajio") and url:
-                    _ek_brand = {"flipkart": ("fktr.in", "ekaro.in"), "myntra": ("myntr.it", "ekaro.in"), "ajio": ("ajiio.in", "ekaro.in")}[platform]
-                    if not any(k in url.lower() for k in _ek_brand):
-                        try:
-                            from budgetby.ingest.telegram_listener import convert_url_via_ek_bot
-                            converted_ek = await convert_url_via_ek_bot(url, platform=platform, timeout=4.0)
-                            if converted_ek and converted_ek != url and any(k in converted_ek.lower() for k in _ek_brand):
-                                product["affiliate_url"] = converted_ek
-                                deal_data["product"]["affiliate_url"] = converted_ek
-                                if pid:
-                                    await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", converted_ek, pid)
-                            elif not any(k in url.lower() for k in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in", "affgrowth", "affextparam", "ekconverter", "earnkaro")):
-                                from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
-                                fallback_url = build_earnkaro_url_sync(url)
-                                product["affiliate_url"] = fallback_url
-                                deal_data["product"]["affiliate_url"] = fallback_url
-                        except Exception as e:
-                            logger.debug(f"EK conversion note: {e}")
-
-                elif platform == "nykaa" and url:
-                    if "clnk.in" not in url.lower():
-                        try:
-                            from budgetby.ingest.telegram_listener import convert_url_via_cuelinks_bot
-                            converted_cl = await convert_url_via_cuelinks_bot(url, timeout=6.0)
-                            if converted_cl and converted_cl != url and "clnk.in" in converted_cl.lower():
-                                product["affiliate_url"] = converted_cl
-                                deal_data["product"]["affiliate_url"] = converted_cl
-                                if pid:
-                                    await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", converted_cl, pid)
-                            elif not any(k in url.lower() for k in ("linksredirect", "cuelinks", "clnk")):
-                                from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-                                fallback_url = build_cuelinks_url_sync(url)
-                                product["affiliate_url"] = fallback_url
-                                deal_data["product"]["affiliate_url"] = fallback_url
-                        except Exception as e:
-                            logger.debug(f"Cuelinks conversion note: {e}")
+                if pid:
+                    product.setdefault("id", pid)
+                try:
+                    from budgetby.cloud_scraper import get_or_create_affiliate_link
+                    resolved_aff = await get_or_create_affiliate_link(
+                        product,
+                        force_fresh=False,
+                        allow_fallback=True,
+                        allow_bot=True,
+                    )
+                    if resolved_aff:
+                        product["affiliate_url"] = resolved_aff
+                        deal_data.setdefault("product", {})["affiliate_url"] = resolved_aff
+                except Exception as aff_err:
+                    logger.debug(f"Affiliate conversion note in posting_queue for {pid}: {aff_err}")
+                    if platform == "amazon" and (orig_aff or product.get("product_url")):
+                        product["affiliate_url"] = _apply_amazon_tag(orig_aff or product.get("product_url"))
 
                 message_text = format_deal_message(deal_data)
                 img_url = product.get("image_url") or ""
