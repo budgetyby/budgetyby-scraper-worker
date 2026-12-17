@@ -11,6 +11,7 @@ with zero Telethon dependency and near-zero Supabase egress:
 import argparse
 import asyncio
 import logging
+import os
 import time
 from typing import Any
 
@@ -48,23 +49,92 @@ async def run_store_recheck(
     if not scraper_cls:
         raise ValueError(f"Unsupported platform: {platform}")
 
+    os.environ.setdefault("DB_POOL_MIN", "1")
+    os.environ.setdefault("DB_POOL_MAX", "1")
     await database.init_pool()
     stats = {"checked": 0, "unchanged": 0, "updated": 0, "drops": 0, "blocked": 0}
 
+    async def _db_retry(fn, query: str, *args):
+        for attempt in range(3):
+            try:
+                return await fn(query, *args)
+            except Exception as err:
+                if attempt == 2:
+                    raise
+                logger.warning(f"[{plat.upper()}] DB pool busy on attempt {attempt + 1}/3 ({type(err).__name__}); retrying in 3s...")
+                await asyncio.sleep(3)
+        return []
+
     try:
-        rows = await database.fetch(
+        rows = []
+        seen_ids: set[int] = set()
+        slice_size = min(max(int(limit) * 4, 1200), 3000)
+        # Rotate catalog offset each 2h window across platforms without full-table sorts
+        slot_offset = ((int(time.time()) // 7200) * 1500) % 9000
+
+        # 1. Priority pass: recent live deals for this platform (uses deals_pkey + products_pkey)
+        deal_rows = await _db_retry(
+            database.fetch,
             """
-            SELECT id, product_url, current_price, mrp, in_stock, all_time_low, min_30d, min_90d
-            FROM products
-            WHERE LOWER(platform) = $1
-              AND status = 'ACTIVE'
-              AND (next_check IS NULL OR next_check <= NOW())
-            ORDER BY last_checked ASC NULLS FIRST, id ASC
+            SELECT p.id, p.product_url, p.current_price, p.mrp, p.in_stock,
+                   p.all_time_low, p.min_30d, p.min_90d
+            FROM (
+                SELECT product_id, id AS did
+                FROM deals
+                ORDER BY id DESC
+                LIMIT 1200
+            ) d
+            JOIN products p ON p.id = d.product_id
+            WHERE p.platform = $1
+              AND p.status = 'ACTIVE'
+              AND (p.next_check IS NULL OR p.next_check <= NOW())
+            ORDER BY d.did DESC
             LIMIT $2;
             """,
             plat,
             int(limit),
         )
+        for dr in deal_rows:
+            pid = int(dr["id"])
+            if pid not in seen_ids:
+                seen_ids.add(pid)
+                rows.append(dr)
+
+        # 2. Catalog pass: bounded slice via idx_products_status_stock_platform
+        if len(rows) < int(limit):
+            for offset_try in (slot_offset, 0):
+                if len(rows) >= int(limit):
+                    break
+                extra = await _db_retry(
+                    database.fetch,
+                    """
+                    SELECT id, product_url, current_price, mrp, in_stock,
+                           all_time_low, min_30d, min_90d
+                    FROM (
+                        SELECT id, product_url, current_price, mrp, in_stock,
+                               all_time_low, min_30d, min_90d, next_check, last_checked
+                        FROM products
+                        WHERE status = 'ACTIVE'
+                          AND in_stock = true
+                          AND platform = $1
+                        LIMIT $3 OFFSET $4
+                    ) sub
+                    WHERE next_check IS NULL OR next_check <= NOW()
+                    ORDER BY last_checked ASC NULLS FIRST, id DESC
+                    LIMIT $2;
+                    """,
+                    plat,
+                    int(limit) - len(rows),
+                    slice_size,
+                    offset_try,
+                )
+                for er in extra:
+                    pid = int(er["id"])
+                    if pid not in seen_ids:
+                        seen_ids.add(pid)
+                        rows.append(er)
+                if offset_try == 0:
+                    break
         if not rows:
             logger.info(f"[{plat.upper()}] No products currently due for check.")
             return stats
@@ -158,7 +228,8 @@ async def run_store_recheck(
 
             # 1. Single bulk UPDATE for all unchanged products (zero egress)
             if unchanged_ids:
-                await database.execute(
+                await _db_retry(
+                    database.execute,
                     """
                     UPDATE products
                     SET in_stock = TRUE,
@@ -172,7 +243,8 @@ async def run_store_recheck(
 
             # 2. Single bulk UPDATE for WAF/blocked products (6h backoff)
             if blocked_ids:
-                await database.execute(
+                await _db_retry(
+                    database.execute,
                     """
                     UPDATE products
                     SET next_check = NOW() + INTERVAL '6 hours'
@@ -183,7 +255,8 @@ async def run_store_recheck(
 
             # 3. Single bulk UPDATE for newly out-of-stock products (48h backoff)
             if oos_ids:
-                await database.execute(
+                await _db_retry(
+                    database.execute,
                     """
                     UPDATE products
                     SET in_stock = FALSE,
@@ -208,7 +281,8 @@ async def run_store_recheck(
                 m90 = min(item["min_90d"], new_p) if item["min_90d"] > 0 else new_p
                 dropped = old_p > 0 and new_p < old_p and (old_p - new_p) >= 10.0
 
-                await database.execute(
+                await _db_retry(
+                    database.execute,
                     """
                     UPDATE products
                     SET previous_price = CASE WHEN current_price <> $2 THEN current_price ELSE previous_price END,
@@ -237,7 +311,8 @@ async def run_store_recheck(
                     savings = new_m - new_p
                     savings_pct = (savings / new_m) * 100.0
                     badge = "ATL" if new_p <= atl * 1.01 else "PRICE DROP"
-                    await database.execute(
+                    await _db_retry(
+                        database.execute,
                         """
                         INSERT INTO deals (
                             product_id, deal_type, posted_price, posted_mrp,
