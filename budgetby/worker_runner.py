@@ -243,6 +243,8 @@ async def commercial_dispatch_tick():
                         slot_ec_runs = [
                             run for run in ec_runs
                             if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= cwin_start
+                            and "dry_run_ig" not in (run.get("display_title") or "")
+                            and "render_only" not in (run.get("display_title") or "")
                         ]
                         has_ec_active_or_ok = any(
                             run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
