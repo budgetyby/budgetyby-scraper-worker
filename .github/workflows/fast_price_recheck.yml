@@ -2,14 +2,14 @@ name: BudgetBy Parallel Store Price Rechecker
 
 on:
   schedule:
-    # Runs every 2 hours across 5 store-sharded runners (~150k checks/day capacity, minimal DB egress)
+    # Runs every 2 hours serially across stores (1 DB connection, bounded index scans)
     - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
       limit:
         description: 'Max products per store per run'
         required: false
-        default: '2500'
+        default: '500'
 
 jobs:
   recheck:
@@ -20,6 +20,7 @@ jobs:
       cancel-in-progress: true
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         platform: [amazon, flipkart, myntra, ajio, nykaa]
 
@@ -41,5 +42,7 @@ jobs:
       - name: Run Minimal-Egress Rechecker (${{ matrix.platform }})
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_POOL_MIN: '1'
+          DB_POOL_MAX: '1'
         run: |
-          python -m budgetby.fast_rechecker --platform ${{ matrix.platform }} --limit ${{ github.event.inputs.limit || '2500' }} --concurrency 4
+          python -m budgetby.fast_rechecker --platform ${{ matrix.platform }} --limit ${{ github.event.inputs.limit || '500' }} --concurrency 4
