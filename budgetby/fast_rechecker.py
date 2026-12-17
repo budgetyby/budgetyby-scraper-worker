@@ -121,7 +121,7 @@ async def run_store_recheck(
                     if not (data.get("title") or "").strip() and new_p <= 0:
                         blocked_ids.append(pid)
                         stats["blocked"] += 1
-                        continue
+                        return
                     if bool(row["in_stock"]):
                         oos_ids.append(pid)
                         stats["updated"] += 1
