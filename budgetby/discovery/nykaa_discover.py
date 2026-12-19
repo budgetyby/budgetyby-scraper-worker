@@ -8,7 +8,7 @@ from typing import List, Dict, Any
 from curl_cffi.requests import AsyncSession
 from selectolax.parser import HTMLParser
 from budgetby import config
-from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
+from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
 from budgetby.scrapers.utils import extract_price, clean_title
 
 logger = logging.getLogger("budgetby.discovery.nykaa")
@@ -68,7 +68,7 @@ async def discover_category(category_path: str, pages: int = 3, sort: str = "pop
                                         "platform": "nykaa",
                                         "platform_id": pid,
                                         "product_url": product_url,
-                                        "affiliate_url": build_cuelinks_url_sync(product_url),
+                                        "affiliate_url": build_earnkaro_url_sync(product_url),
                                         "title": title,
                                         "image_url": image_url,
                                         "current_price": price,
@@ -172,7 +172,7 @@ async def discover_category(category_path: str, pages: int = 3, sort: str = "pop
                             except Exception:
                                 pass
 
-                    aff_url = build_cuelinks_url_sync(product_url)
+                    aff_url = build_earnkaro_url_sync(product_url)
 
                     results.append({
                         "platform": "nykaa",
