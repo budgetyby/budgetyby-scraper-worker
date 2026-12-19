@@ -410,19 +410,15 @@ class PostingQueue:
             if platform == "amazon" and url:
                 url = _apply_amazon_tag(url)
                 product["affiliate_url"] = url
-            elif platform in ("flipkart", "myntra", "ajio") and url:
-                if not any(k in url.lower() for k in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in", "affgrowth", "affextparam", "ekconverter", "earnkaro")):
+            elif platform in ("flipkart", "myntra", "ajio", "nykaa") and url:
+                allowed = ("ekaro.in", "affgrowth", "affextparam", "ekconverter", "earnkaro")
+                if platform != "nykaa":
+                    allowed = ("fktr.in", "myntr.it", "ajiio.in") + allowed
+                if not any(k in url.lower() for k in allowed):
                     try:
                         from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
-                        url = build_earnkaro_url_sync(url)
-                        product["affiliate_url"] = url
-                    except Exception:
-                        pass
-            elif platform == "nykaa" and url:
-                if not any(k in url.lower() for k in ("linksredirect", "cuelinks", "clnk")):
-                    try:
-                        from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-                        url = build_cuelinks_url_sync(url)
+                        source_url = product.get("product_url") or url
+                        url = build_earnkaro_url_sync(source_url)
                         product["affiliate_url"] = url
                     except Exception:
                         pass
