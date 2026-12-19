@@ -1362,7 +1362,7 @@ async def search_products(
             FROM products
             WHERE {where_sql}
             ORDER BY 
-              (CASE WHEN affiliate_url ILIKE '%fktr.in%' OR affiliate_url ILIKE '%myntr.it%' OR affiliate_url ILIKE '%ajiio.in%' OR affiliate_url ILIKE '%clnk.in%' OR LOWER(platform) = 'amazon' THEN 1 ELSE 0 END) DESC,
+              (CASE WHEN affiliate_url ILIKE '%fktr.in%' OR affiliate_url ILIKE '%myntr.it%' OR affiliate_url ILIKE '%ajiio.in%' OR affiliate_url ILIKE '%ekaro.in%' OR LOWER(platform) = 'amazon' THEN 1 ELSE 0 END) DESC,
               (CASE WHEN mrp > current_price AND mrp > 0 THEN ((mrp - current_price)::float / mrp) ELSE 0 END) DESC,
               current_price ASC NULLS LAST
             LIMIT ${limit_arg_idx};
@@ -1652,12 +1652,12 @@ async def redirect_to_deal(product_id: int):
             if is_safe_redirect_url(final_url):
                 return RedirectResponse(url=final_url, status_code=307)
 
-        # 2. Non-Amazon: Validate domain matches product platform before redirecting
+        # 2. Non-Amazon: Validate EarnKaro shortlink domain matches product platform before redirecting
         _plat_short = {
             "flipkart": ("fktr.in", "ekaro.in"),
             "myntra": ("myntr.it", "ekaro.in"),
             "ajio": ("ajiio.in", "ekaro.in"),
-            "nykaa": ("clnk.in", "ekaro.in", "linksredirect.com"),
+            "nykaa": ("ekaro.in",),
         }
         allowed_doms = _plat_short.get(platform, ())
         for candidate in (aff_url,):
@@ -1670,9 +1670,12 @@ async def redirect_to_deal(product_id: int):
                     if is_safe_redirect_url(candidate):
                         return RedirectResponse(url=candidate, status_code=307)
 
-        # 3. Flipkart, Myntra, Ajio: Build tracked affiliate link via EarnKaro
-        if platform in ("flipkart", "myntra", "ajio"):
+        # 3. Flipkart, Myntra, Ajio, Nykaa: Build tracked affiliate link via EarnKaro
+        if platform in ("flipkart", "myntra", "ajio", "nykaa"):
             target_url = prod_url or aff_url
+            if platform == "nykaa":
+                from budgetby.cloud_scraper import unwrap_merchant_url
+                target_url = unwrap_merchant_url(prod_url or aff_url, "nykaa") or target_url
             try:
                 from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
                 converted = build_earnkaro_url_sync(target_url)
@@ -1682,19 +1685,6 @@ async def redirect_to_deal(product_id: int):
                     return RedirectResponse(url=converted, status_code=307)
             except Exception as e:
                 logger.debug(f"Click redirect EK error: {e}")
-
-        # 4. Nykaa: Direct Cuelinks API / fallback tracking
-        elif platform == "nykaa":
-            target_url = prod_url or aff_url
-            try:
-                from budgetby.affiliate.cuelinks_links import build_cuelinks_url
-                converted = await build_cuelinks_url(target_url)
-                if converted and is_safe_redirect_url(converted):
-                    await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", converted, product_id)
-                    logger.info(f"✨ [CLICK CONVERTED] Prod {product_id} [NYKAA] ➔ {converted[:70]}...")
-                    return RedirectResponse(url=converted, status_code=307)
-            except Exception as e:
-                logger.debug(f"Click redirect Cuelinks error: {e}")
 
         # 5. Clean fallback to merchant page if conversion fails
         clean = (prod_url or aff_url).split("&affid=")[0].split("?affid=")[0].split("&affExtParam")[0].split("?affExtParam")[0]
@@ -1710,18 +1700,18 @@ async def redirect_to_deal(product_id: int):
 async def _background_convert_top_deals(limit: int = 100):
     """
     Background batch converter:
-    Converts active non-Amazon deals into live EarnKaro/Cuelinks tracking links
+    Converts active non-Amazon deals into live EarnKaro tracking links
     and persists them to PostgreSQL so the storefront immediately serves tracked links.
     """
     try:
-        from budgetby.ingest.telegram_listener import convert_url_via_ek_bot, convert_url_via_cuelinks_bot
+        from budgetby.ingest.telegram_listener import convert_url_via_ek_bot
         deals = await database.fetch("""
             SELECT d.id as deal_id, p.id as product_id, p.platform, p.product_url, p.affiliate_url
             FROM deals d
             JOIN products p ON d.product_id = p.id
             WHERE p.in_stock = TRUE AND LOWER(p.platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa')
               AND (p.affiliate_url IS NULL 
-                   OR NOT (p.affiliate_url ILIKE '%fktr.in%' OR p.affiliate_url ILIKE '%myntr.it%' OR p.affiliate_url ILIKE '%ajiio.in%' OR p.affiliate_url ILIKE '%ekaro.in%' OR p.affiliate_url ILIKE '%clnk.in%'))
+                   OR NOT (p.affiliate_url ILIKE '%fktr.in%' OR p.affiliate_url ILIKE '%myntr.it%' OR p.affiliate_url ILIKE '%ajiio.in%' OR p.affiliate_url ILIKE '%ekaro.in%'))
             ORDER BY d.posted_at DESC
             LIMIT $1;
         """, limit)
@@ -1735,18 +1725,13 @@ async def _background_convert_top_deals(limit: int = 100):
             if not url:
                 continue
             try:
-                if plat in ("flipkart", "myntra", "ajio"):
-                    new_url = await convert_url_via_ek_bot(url, timeout=4.0)
-                    if new_url and new_url != url and any(dom in new_url.lower() for dom in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in")):
+                if plat in ("flipkart", "myntra", "ajio", "nykaa"):
+                    new_url = await convert_url_via_ek_bot(url, platform=plat, timeout=4.0)
+                    valid_doms = ("ekaro.in",) if plat == "nykaa" else ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in")
+                    if new_url and new_url != url and any(dom in new_url.lower() for dom in valid_doms):
                         pending_updates.append((new_url, pid))
                         converted_count += 1
                         logger.info(f"✨ [BATCH CONVERTED] Prod {pid} [{plat}] ➔ {new_url}")
-                elif plat == "nykaa":
-                    new_url = await convert_url_via_cuelinks_bot(url, timeout=6.0)
-                    if new_url and new_url != url and ("clnk.in" in new_url.lower() or "ekaro.in" in new_url.lower()):
-                        pending_updates.append((new_url, pid))
-                        converted_count += 1
-                        logger.info(f"✨ [BATCH CONVERTED] Prod {pid} [NYKAA] ➔ {new_url}")
             except Exception as e:
                 logger.debug(f"Batch conversion error on prod {pid}: {e}")
             await asyncio.sleep(0.5)
@@ -2203,16 +2188,10 @@ async def submit_product_review(request: Request):
         tag = getattr(config, "AMAZON_ASSOCIATE_TAG", "dealpulse21-21")
         sep = "&" if "?" in url else "?"
         aff_url = f"{url}{sep}tag={tag}"
-    elif plat_lower in ("flipkart", "myntra", "ajio"):
+    elif plat_lower in ("flipkart", "myntra", "ajio", "nykaa"):
         try:
             from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
             aff_url = build_earnkaro_url_sync(url)
-        except Exception:
-            pass
-    elif plat_lower == "nykaa":
-        try:
-            from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-            aff_url = build_cuelinks_url_sync(url)
         except Exception:
             pass
 
