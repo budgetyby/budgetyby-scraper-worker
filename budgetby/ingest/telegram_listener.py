@@ -127,90 +127,29 @@ async def convert_url_via_ek_bot(raw_url: str, platform: str = None, timeout: fl
 
 async def convert_url_via_cuelinks_bot(raw_url: str, platform: str = "nykaa", timeout: float = 12.0) -> str:
     """
-    Automatically converts raw Nykaa URLs to real clnk.in profit tracking links via @cuelinks_bot,
-    with automatic failover to @ekconverter9bot (ekaro.in) when CueLinks campaign is paused or rejects.
+    Deprecated Cuelinks entrypoint retained for import compatibility; routes Nykaa
+    exclusively through EarnKaro (@ekconverter9bot -> ekaro.in) and EarnKaro fallback.
     """
-    global _client, _cl_paused_until
     if not raw_url:
         return raw_url
     low_raw = raw_url.lower()
-    if "clnk.in" in low_raw or "ekaro.in" in low_raw:
+    if "ekaro.in" in low_raw:
         return raw_url
 
-    from budgetby.cloud_scraper import _extract_bot_urls, unwrap_merchant_url
+    from budgetby.cloud_scraper import unwrap_merchant_url
     clean_target = unwrap_merchant_url(raw_url, "nykaa") or raw_url.split("?")[0].strip()
-    if not clean_target or "linksredirect.com" in clean_target.lower():
-        return _fallback_ek(clean_target) if time.time() < _cl_paused_until else _fallback_cl(raw_url)
+    if not clean_target:
+        return raw_url
 
-    cache_key = f"cuelinks:{clean_target}"
+    cache_key = f"nykaa_ek:{clean_target}"
     if cache_key in _cl_cache:
         return _cl_cache[cache_key]
 
-    if time.time() >= _cl_paused_until and _client and _client.is_connected():
-        try:
-            async with _cl_lock:
-                if time.time() < _cl_paused_until:
-                    raise RuntimeError("Cuelinks paused cooldown active")
-                async with _client.conversation("cuelinks_bot", timeout=timeout) as conv:
-                    sent_msg = await conv.send_message(clean_target)
-                    loop_start = asyncio.get_event_loop().time()
-                    last_resp = None
-                    while (asyncio.get_event_loop().time() - loop_start) < timeout:
-                        rem_time = max(0.5, timeout - (asyncio.get_event_loop().time() - loop_start))
-                        try:
-                            resp = await conv.get_response(timeout=min(rem_time, 6.0))
-                        except (asyncio.TimeoutError, TimeoutError):
-                            if last_resp and getattr(last_resp, "id", None):
-                                try:
-                                    edited = await _client.get_messages(sent_msg.chat_id, ids=last_resp.id)
-                                    clnk = [u for u in _extract_bot_urls(edited) if "clnk.in" in u.lower()]
-                                    if clnk:
-                                        _cl_cache[cache_key] = clnk[0]
-                                        return clnk[0]
-                                except Exception:
-                                    pass
-                            break
-
-                        if not resp or getattr(resp, "id", 0) < getattr(sent_msg, "id", 0):
-                            continue
-                        last_resp = resp
-                        clnk = [u for u in _extract_bot_urls(resp) if "clnk.in" in u.lower()]
-                        if clnk:
-                            _cl_cache[cache_key] = clnk[0]
-                            logger.info(f"✨ [CUELINKS AUTO-CONVERTED] [NYKAA] {clean_target[:45]}... ➔ {clnk[0]}")
-                            return clnk[0]
-
-                        await asyncio.sleep(1.5)
-                        edited = None
-                        try:
-                            edited = await _client.get_messages(sent_msg.chat_id, ids=resp.id)
-                            clnk_ed = [u for u in _extract_bot_urls(edited) if "clnk.in" in u.lower()]
-                            if clnk_ed:
-                                _cl_cache[cache_key] = clnk_ed[0]
-                                logger.info(f"✨ [CUELINKS AUTO-CONVERTED] [NYKAA] {clean_target[:45]}... ➔ {clnk_ed[0]}")
-                                return clnk_ed[0]
-                        except Exception:
-                            pass
-
-                        txt_low = ((getattr(edited or resp, "text", None) or getattr(edited or resp, "raw_text", None) or "").lower())
-                        if any(m in txt_low for m in ("too many", "rate limit", "limit reached", "slow down", "invalid", "unable to", "could not", "error", "paused", "currently paused")):
-                            if "paused" in txt_low:
-                                _cl_paused_until = time.time() + 900.0
-                                logger.warning(f"⏸️ [@cuelinks_bot] Paused on CueLinks ({txt_low[:80]}); failing over to EarnKaro for 15m.")
-                            else:
-                                logger.warning(f"⚠️ [@cuelinks_bot] Listener reply error for {clean_target[:45]}: {txt_low[:90]}")
-                            break
-        except Exception as e:
-            logger.debug(f"Cuelinks converter note for {clean_target[:45]}: {e}")
-
-    # Automatic failover to EarnKaro (@ekconverter9bot -> ekaro.in)
-    if _client and _client.is_connected():
-        ek_res = await convert_url_via_ek_bot(clean_target, platform="nykaa", timeout=max(6.0, timeout))
-        if ek_res and "ekaro.in" in ek_res.lower():
-            _cl_cache[cache_key] = ek_res
-            return ek_res
-
-    return _fallback_ek(clean_target) if time.time() < _cl_paused_until else _fallback_cl(raw_url if "nykaa.com" in raw_url.lower() else clean_target)
+    ek_res = await convert_url_via_ek_bot(clean_target, platform="nykaa", timeout=max(6.0, timeout))
+    if ek_res:
+        _cl_cache[cache_key] = ek_res
+        return ek_res
+    return _fallback_ek(clean_target)
 
 
 # Target Private & Web Channel IDs / Links provided by user:
