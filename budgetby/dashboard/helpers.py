@@ -175,14 +175,14 @@ def resolve_deal_button_url(
             return f"{clean}{sep}tag={tag}"
         return target
 
-    # 2. Non-Amazon: Strictly validate branded shortlink belongs to the item's platform
+    # 2. Non-Amazon: Strictly validate EarnKaro shortlink belongs to the item's platform
     _plat_domains = {
         "flipkart": ("fktr.in", "ekaro.in"),
         "myntra": ("myntr.it", "ekaro.in"),
         "ajio": ("ajiio.in", "ekaro.in"),
-        "nykaa": ("clnk.in", "ekaro.in"),
+        "nykaa": ("ekaro.in",),
     }
-    allowed_short = _plat_domains.get(plat, ("fktr.in", "myntr.it", "ajiio.in", "clnk.in", "ekaro.in"))
+    allowed_short = _plat_domains.get(plat, ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in"))
     for candidate in (affiliate_url, tg_raw_url):
         if candidate and candidate.startswith("http"):
             c_low = candidate.lower()
@@ -193,14 +193,11 @@ def resolve_deal_button_url(
     if product_id:
         return f"/api/deal/redirect/{product_id}"
 
-    # 4. Fallback: Always synthesize official affiliate link; NEVER return raw unmonetized link
+    # 4. Fallback: Always synthesize official EarnKaro affiliate link; NEVER return raw unmonetized link
     target = product_url or affiliate_url or ""
-    if plat in ("flipkart", "myntra", "ajio"):
+    if plat in ("flipkart", "myntra", "ajio", "nykaa"):
         from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
         return build_earnkaro_url_sync(target)
-    elif plat == "nykaa":
-        from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-        return build_cuelinks_url_sync(target)
     return target
 
 
