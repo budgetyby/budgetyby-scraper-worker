@@ -69,7 +69,12 @@ async def ensure_deterministic_affiliate_fallbacks(limit: int = 250) -> int:
     """
     rows = await database.fetch("""
         SELECT id, LOWER(platform) AS platform, product_url, affiliate_url
-        FROM products
+        FROM (
+            SELECT id, platform, product_url, affiliate_url
+            FROM products
+            ORDER BY id DESC
+            LIMIT 3000
+        ) recent_products
         WHERE COALESCE(TRIM(affiliate_url), '') = ''
            OR affiliate_url = product_url
            OR (LOWER(platform) = 'amazon' AND COALESCE(affiliate_url, '') NOT ILIKE '%dealpulse21-21%' AND COALESCE(affiliate_url, '') NOT ILIKE '%amzn.to%')
@@ -139,7 +144,12 @@ async def fetch_next_shortlink_batch(backoff_ids: list[int], batch_size: int = 2
     deals_rows = await database.fetch(f"""
         SELECT DISTINCT ON (d.product_id)
                d.product_id, p.platform, p.product_url, p.affiliate_url, p.title, d.posted_at
-        FROM deals d
+        FROM (
+            SELECT product_id, posted_at
+            FROM deals
+            ORDER BY id DESC
+            LIMIT 2500
+        ) d
         JOIN products p ON d.product_id = p.id
         WHERE d.posted_at >= NOW() - INTERVAL '14 days'
           AND p.current_price > 0
@@ -160,10 +170,16 @@ async def fetch_next_shortlink_batch(backoff_ids: list[int], batch_size: int = 2
     cond_p = _SHORTLINK_CONDITION_SQL.format(p="")
     instock_rows = await database.fetch(f"""
         SELECT id AS product_id, platform, product_url, affiliate_url, title
-        FROM products
-        WHERE in_stock = TRUE
-          AND current_price > 0
-          AND LOWER(platform) = ANY($2::text[])
+        FROM (
+            SELECT id, platform, product_url, affiliate_url, title
+            FROM products
+            WHERE in_stock = TRUE
+              AND status = 'ACTIVE'
+              AND current_price > 0
+            ORDER BY id DESC
+            LIMIT 3000
+        ) sub
+        WHERE LOWER(platform) = ANY($2::text[])
           AND NOT (id = ANY($1::bigint[]))
           AND {cond_p}
         ORDER BY id DESC
@@ -177,14 +193,20 @@ async def fetch_next_shortlink_batch(backoff_ids: list[int], batch_size: int = 2
     if items:
         return items
 
-    # Tier 3: Full catalog backlog (remaining OOS/inactive rows so every single product has a shortlink)
+    # Tier 3: Rotating bounded catalog backlog (never runs unindexed full-table sorts on Nano Postgres)
+    backlog_offset = ((int(time.time()) // 1800) * 1500) % 15000
     backlog_rows = await database.fetch(f"""
         SELECT id AS product_id, platform, product_url, affiliate_url, title
-        FROM products
+        FROM (
+            SELECT id, platform, product_url, affiliate_url, title
+            FROM products
+            ORDER BY id DESC
+            LIMIT 2500 OFFSET {backlog_offset}
+        ) sub
         WHERE LOWER(platform) = ANY($2::text[])
           AND NOT (id = ANY($1::bigint[]))
           AND {cond_p}
-        ORDER BY last_checked DESC NULLS LAST, id DESC
+        ORDER BY id DESC
         LIMIT $3;
     """, backoff_ids, allowed_plats, batch_size)
 
