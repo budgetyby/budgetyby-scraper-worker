@@ -37,7 +37,7 @@ _LAST_FALLBACK_REPAIR_TS: float = 0.0
 
 _SHORTLINK_CONDITION_SQL = """
 (
-    (LOWER({p}platform) = 'nykaa' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%clnk.in%' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ekaro.in%') OR
+    (LOWER({p}platform) = 'nykaa' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ekaro.in%') OR
     (LOWER({p}platform) = 'flipkart' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%fktr.in%' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ekaro.in%') OR
     (LOWER({p}platform) = 'myntra' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%myntr.it%' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ekaro.in%') OR
     (LOWER({p}platform) = 'ajio' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ajiio.in%' AND COALESCE({p}affiliate_url, '') NOT ILIKE '%ekaro.in%')
@@ -54,7 +54,7 @@ def _needs_shortlink(plat: str, aff_url: str) -> bool:
     if plat == "ajio":
         return not ("ajiio.in" in u or "ekaro.in" in u)
     if plat == "nykaa":
-        return not ("clnk.in" in u or "ekaro.in" in u)
+        return "ekaro.in" not in u
     return False
 
 
@@ -78,8 +78,7 @@ async def ensure_deterministic_affiliate_fallbacks(limit: int = 250) -> int:
         WHERE COALESCE(TRIM(affiliate_url), '') = ''
            OR affiliate_url = product_url
            OR (LOWER(platform) = 'amazon' AND COALESCE(affiliate_url, '') NOT ILIKE '%dealpulse21-21%' AND COALESCE(affiliate_url, '') NOT ILIKE '%amzn.to%')
-           OR (LOWER(platform) IN ('flipkart', 'myntra', 'ajio') AND COALESCE(affiliate_url, '') !~* '(fktr\\.in|myntr\\.it|ajiio\\.in|ekaro\\.in|affgrowth)')
-           OR (LOWER(platform) = 'nykaa' AND COALESCE(affiliate_url, '') !~* '(clnk\\.in|ekaro\\.in|linksredirect\\.com|affgrowth)')
+           OR (LOWER(platform) IN ('flipkart', 'myntra', 'ajio', 'nykaa') AND COALESCE(affiliate_url, '') !~* '(fktr\\.in|myntr\\.it|ajiio\\.in|ekaro\\.in|affgrowth)')
         ORDER BY id DESC
         LIMIT $1;
     """, limit)
@@ -99,14 +98,10 @@ async def ensure_deterministic_affiliate_fallbacks(limit: int = 250) -> int:
                 tag = getattr(config, "AMAZON_ASSOCIATE_TAG", "dealpulse21-21")
                 sep = "&" if "?" in p_url else "?"
                 new_aff = f"{p_url}{sep}tag={tag}"
-        elif plat in ("flipkart", "myntra", "ajio") and p_url:
+        elif plat in ("flipkart", "myntra", "ajio", "nykaa") and p_url:
             from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
             canon = unwrap_merchant_url(p_url, plat) or p_url
             new_aff = build_earnkaro_url_sync(canon)
-        elif plat == "nykaa" and p_url:
-            from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-            canon = unwrap_merchant_url(p_url, plat) or p_url
-            new_aff = build_cuelinks_url_sync(canon)
 
         if new_aff and new_aff != (r["affiliate_url"] or ""):
             await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", new_aff, pid)
