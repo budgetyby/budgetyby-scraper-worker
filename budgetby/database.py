@@ -424,47 +424,28 @@ async def upsert_daily_price(product_id: int, price: float):
 async def get_products_due_for_check(limit: int = 40) -> list[asyncpg.Record]:
     """
     Get products due for checking using a balanced multi-store distribution.
-    Prevents single-store flooding (e.g. all Ajio or all Flipkart) by fetching balanced
-    slices across all 5 platforms ('amazon', 'flipkart', 'myntra', 'ajio', 'nykaa').
+    Uses bounded index slices via idx_products_status_stock_platform so Nano Postgres
+    never executes full-table sorts across 160k+ rows.
     """
+    import time
     per_store = max(4, limit // 5)
-    return await fetch(f"""
-        (SELECT p.id, p.platform, p.product_url, p.priority_tier, p.title, 
-                p.current_price, p.mrp, p.category, p.next_check
-         FROM products p
-         WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = 'amazon'
-           AND (p.next_check IS NULL OR p.next_check <= NOW())
-         ORDER BY p.priority_tier ASC, p.last_checked ASC NULLS FIRST LIMIT {per_store})
-        UNION ALL
-        (SELECT p.id, p.platform, p.product_url, p.priority_tier, p.title, 
-                p.current_price, p.mrp, p.category, p.next_check
-         FROM products p
-         WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = 'flipkart'
-           AND (p.next_check IS NULL OR p.next_check <= NOW())
-         ORDER BY p.priority_tier ASC, p.last_checked ASC NULLS FIRST LIMIT {per_store})
-        UNION ALL
-        (SELECT p.id, p.platform, p.product_url, p.priority_tier, p.title, 
-                p.current_price, p.mrp, p.category, p.next_check
-         FROM products p
-         WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = 'myntra'
-           AND (p.next_check IS NULL OR p.next_check <= NOW())
-         ORDER BY p.priority_tier ASC, p.last_checked ASC NULLS FIRST LIMIT {per_store})
-        UNION ALL
-        (SELECT p.id, p.platform, p.product_url, p.priority_tier, p.title, 
-                p.current_price, p.mrp, p.category, p.next_check
-         FROM products p
-         WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = 'ajio'
-           AND (p.next_check IS NULL OR p.next_check <= NOW())
-         ORDER BY p.priority_tier ASC, p.last_checked ASC NULLS FIRST LIMIT {per_store})
-        UNION ALL
-        (SELECT p.id, p.platform, p.product_url, p.priority_tier, p.title, 
-                p.current_price, p.mrp, p.category, p.next_check
-         FROM products p
-         WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = 'nykaa'
-           AND (p.next_check IS NULL OR p.next_check <= NOW())
-         ORDER BY p.priority_tier ASC, p.last_checked ASC NULLS FIRST LIMIT {per_store})
-        LIMIT $1;
-    """, limit)
+    slice_offset = ((int(time.time()) // 300) * 400) % 4000
+    branches = []
+    for plat in ("amazon", "flipkart", "myntra", "ajio", "nykaa"):
+        branches.append(f"""
+        (SELECT s.id, s.platform, s.product_url, s.priority_tier, s.title,
+                s.current_price, s.mrp, s.category, s.next_check
+         FROM (
+             SELECT id, platform, product_url, priority_tier, title,
+                    current_price, mrp, category, next_check, last_checked
+             FROM products
+             WHERE status = 'ACTIVE' AND in_stock = TRUE AND platform = '{plat}'
+             LIMIT 1200 OFFSET {slice_offset}
+         ) s
+         WHERE s.next_check IS NULL OR s.next_check <= NOW()
+         ORDER BY s.priority_tier ASC, s.last_checked ASC NULLS FIRST
+         LIMIT {per_store})""")
+    return await fetch("\n        UNION ALL\n".join(branches) + "\n        LIMIT $1;", limit)
 
 
 async def schedule_next_check(product_id: int, priority_tier: int):
