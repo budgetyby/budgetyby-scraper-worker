@@ -24,7 +24,6 @@ from budgetby.engine.deal_scorer import score_deal
 from budgetby.scheduler.priority import assign_priority
 from budgetby.affiliate.amazon_links import extract_asin, build_affiliate_url
 from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
-from budgetby.affiliate.cuelinks_links import build_cuelinks_url
 from budgetby.bot.templates import format_mega_deal, format_today_deal
 from curl_cffi.requests import AsyncSession
 
@@ -47,7 +46,7 @@ _STRICT_SHORTLINK_DOMAINS = {
     "flipkart": ("fktr.in", "ekaro.in"),
     "myntra": ("myntr.it", "ekaro.in"),
     "ajio": ("ajiio.in", "ekaro.in"),
-    "nykaa": ("clnk.in", "ekaro.in"),
+    "nykaa": ("ekaro.in",),
 }
 
 
@@ -60,22 +59,20 @@ def is_strict_branded_shortlink(url: str, platform: str = "") -> bool:
     doms = _STRICT_SHORTLINK_DOMAINS.get(plat)
     if doms:
         return any(d in u for d in doms)
-    return any(d in u for d in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in", "clnk.in", "amzn.to", "dealpulse21-21"))
+    return any(d in u for d in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in", "amzn.to", "dealpulse21-21"))
 
 
 def is_valid_affiliate_shortlink(url: str, platform: str = "") -> bool:
-    """Verification that a URL is a monetized affiliate link (including direct Cuelinks/EarnKaro fallbacks)."""
+    """Verification that a URL is a monetized affiliate link (Amazon tag or EarnKaro shortlink/fallback)."""
     if not url:
         return False
     if is_strict_branded_shortlink(url, platform):
         return True
     u = url.lower().strip()
     plat = (platform or "").lower().strip()
-    if plat in ("flipkart", "myntra", "ajio"):
+    if plat in ("flipkart", "myntra", "ajio", "nykaa"):
         return ("affgrowth" in u and "5549565" in u)
-    elif plat == "nykaa":
-        return ("linksredirect.com" in u and "314807" in u) or ("affgrowth" in u and "5549565" in u)
-    return any(domain in u for domain in ("fktr.in", "myntr.it", "ajiio.in", "clnk.in", "amzn.to", "dealpulse21-21", "linksredirect.com", "affgrowth"))
+    return any(domain in u for domain in ("fktr.in", "myntr.it", "ajiio.in", "ekaro.in", "amzn.to", "dealpulse21-21", "affgrowth"))
 
 
 _telethon_client = None
@@ -226,9 +223,9 @@ def is_bot_in_cooldown(bot_name: str) -> float:
 
 
 def is_nykaa_conversion_paused() -> bool:
-    """Return True when both Cuelinks and EarnKaro Nykaa conversions are in backoff."""
+    """Return True when EarnKaro (@ekconverter9bot) or Nykaa EarnKaro backoff is active."""
     now = time.time()
-    return (now < _bot_cooldowns.get("cuelinks_bot", 0.0)) and (now < _nykaa_ek_cooldown_until)
+    return (now < _bot_cooldowns.get("ekconverter9bot", 0.0)) or (now < _nykaa_ek_cooldown_until)
 
 
 def unwrap_merchant_url(url: str, platform: str = "") -> str:
@@ -370,9 +367,7 @@ async def _convert_single_bot_attempt(
 
 async def convert_via_cloud_telegram_bots(url: str, platform: str) -> str | None:
     """
-    Uses EarnKaro (@ekconverter9bot) and Cuelinks (@cuelinks_bot) Telegram conversion bots.
-    For Nykaa: tries @cuelinks_bot (clnk.in) first and automatically fails over to
-    @ekconverter9bot (ekaro.in) whenever Cuelinks is paused, cooling down, or rejects.
+    Uses EarnKaro (@ekconverter9bot) Telegram conversion bot for Flipkart, Myntra, Ajio, and Nykaa.
     """
     plat = (platform or "").lower().strip()
     valid_domains = _STRICT_SHORTLINK_DOMAINS.get(plat, ())
@@ -391,20 +386,16 @@ async def convert_via_cloud_telegram_bots(url: str, platform: str) -> str | None
 
     if plat == "nykaa":
         global _nykaa_ek_cooldown_until
-        cl_link = await _convert_single_bot_attempt(client, "cuelinks_bot", send_url, ("clnk.in",), plat)
-        if cl_link:
-            return cl_link
         if time.time() < _nykaa_ek_cooldown_until:
             return None
-        # Cuelinks unavailable or campaign paused -> automatic failover to EarnKaro
         ek_link = await _convert_single_bot_attempt(client, "ekconverter9bot", send_url, ("ekaro.in",), plat)
         if ek_link:
-            logger.info(f"🔁 [NYKAA -> EARNKARO FAILOVER] {send_url[:50]}... ➔ {ek_link}")
+            logger.info(f"✨ [NYKAA -> EARNKARO] {send_url[:50]}... ➔ {ek_link}")
             return ek_link
-        # Avoid hammering @ekconverter9bot on every queued Nykaa SKU if EarnKaro also rejected Nykaa
+        # Avoid hammering @ekconverter9bot on every queued Nykaa SKU if EarnKaro rejected Nykaa
         if time.time() >= _bot_cooldowns.get("ekconverter9bot", 0.0):
             _nykaa_ek_cooldown_until = time.time() + 1800.0
-            logger.info("⏸️ [NYKAA -> EARNKARO] EarnKaro also did not return ekaro.in for Nykaa; backing off Nykaa failover 30m.")
+            logger.info("⏸️ [NYKAA -> EARNKARO] EarnKaro did not return ekaro.in for Nykaa; backing off Nykaa 30m.")
         return None
 
     return await _convert_single_bot_attempt(client, "ekconverter9bot", send_url, valid_domains, plat)
@@ -418,7 +409,7 @@ async def get_or_create_affiliate_link(
 ) -> str | None:
     """
     Ensure product has a valid, monetized tracking link for cloud posting and clickouts.
-    When force_fresh is True, requests a live conversion from @ekconverter9bot or @cuelinks_bot.
+    When force_fresh is True, requests a live conversion from @ekconverter9bot (EarnKaro).
     When allow_fallback is False (strict Telegram channel mode), returns ONLY verified shortlinks/Amazon tags
     while still persisting fallback tracking in DB if none existed yet.
     """
@@ -444,10 +435,10 @@ async def get_or_create_affiliate_link(
             return f"{target}{sep}tag={tag}"
         return None
 
-    elif platform in ("flipkart", "myntra", "ajio"):
+    elif platform in ("flipkart", "myntra", "ajio", "nykaa"):
         if not force_fresh and is_strict_branded_shortlink(aff_url, platform):
             return aff_url
-        target_url = prod_url or aff_url
+        target_url = unwrap_merchant_url(prod_url, platform) or prod_url or aff_url
         if not target_url:
             return None
         if allow_bot:
@@ -462,8 +453,7 @@ async def get_or_create_affiliate_link(
         if not force_fresh and is_strict_branded_shortlink(aff_url, platform):
             return aff_url
         try:
-            from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
-            direct_link = build_earnkaro_url_sync(target_url)
+            direct_link = build_earnkaro_url_sync(prod_url or target_url)
             if direct_link:
                 if pid and not is_strict_branded_shortlink(aff_url, platform):
                     try:
@@ -476,50 +466,7 @@ async def get_or_create_affiliate_link(
                         pass
                 return direct_link if allow_fallback else None
         except Exception as ee:
-            logger.debug(f"Direct EarnKaro build note: {ee}")
-        return None
-
-    elif platform == "nykaa":
-        cuelinks_paused = time.time() < _bot_cooldowns.get("cuelinks_bot", 0.0)
-        if not force_fresh and is_strict_branded_shortlink(aff_url, "nykaa"):
-            # If Cuelinks is known paused and item only has an old clnk.in, refresh via EarnKaro when allow_bot is True
-            if not (cuelinks_paused and allow_bot and "ekaro.in" not in aff_url.lower()):
-                return aff_url
-        target_url = unwrap_merchant_url(prod_url, "nykaa") or prod_url or aff_url
-        if not target_url:
-            return None
-        if allow_bot:
-            bot_link = await convert_via_cloud_telegram_bots(target_url, platform)
-            if bot_link and is_strict_branded_shortlink(bot_link, "nykaa"):
-                if pid:
-                    try:
-                        await database.execute("UPDATE products SET affiliate_url = $1 WHERE id = $2;", bot_link, pid)
-                    except Exception:
-                        pass
-                return bot_link
-        if not force_fresh and is_strict_branded_shortlink(aff_url, "nykaa"):
-            return aff_url
-        try:
-            cuelinks_paused = time.time() < _bot_cooldowns.get("cuelinks_bot", 0.0)
-            if cuelinks_paused:
-                direct_nykaa = build_earnkaro_url_sync(prod_url or target_url)
-            else:
-                from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-                direct_nykaa = build_cuelinks_url_sync(prod_url or target_url)
-            if direct_nykaa:
-                if pid and not is_strict_branded_shortlink(aff_url, "nykaa"):
-                    try:
-                        await database.execute(
-                            "UPDATE products SET affiliate_url = $1 WHERE id = $2 "
-                            "AND COALESCE(affiliate_url, '') NOT ILIKE '%clnk.in%' "
-                            "AND COALESCE(affiliate_url, '') NOT ILIKE '%ekaro.in%';",
-                            direct_nykaa, pid
-                        )
-                    except Exception:
-                        pass
-                return direct_nykaa if allow_fallback else None
-        except Exception as ce:
-            logger.debug(f"Direct Nykaa affiliate build note: {ce}")
+            logger.debug(f"Direct EarnKaro build note ({platform}): {ee}")
         return None
 
     return None
