@@ -29,6 +29,7 @@ class TestDbResilience(unittest.TestCase):
         """Transient asyncpg connection drop resets pool and succeeds on retry."""
         async def _scenario():
             orig_pool = database._pool
+            orig_init = database._pool_initialized
             old_pool = MagicMock()
             old_pool._closed = False
             old_pool.fetch = AsyncMock(
@@ -41,6 +42,7 @@ class TestDbResilience(unittest.TestCase):
             new_pool.fetch = AsyncMock(return_value=[{"id": 42}])
 
             database._pool = old_pool
+            database._pool_initialized = True
 
             async def _fake_init():
                 database._pool = new_pool
@@ -55,6 +57,7 @@ class TestDbResilience(unittest.TestCase):
                 new_pool.fetch.assert_awaited_once()
             finally:
                 database._pool = orig_pool
+                database._pool_initialized = orig_init
 
         asyncio.run(_scenario())
 
@@ -62,6 +65,7 @@ class TestDbResilience(unittest.TestCase):
         """Deterministic SQL syntax errors fail fast without pool reset or retries."""
         async def _scenario():
             orig_pool = database._pool
+            orig_init = database._pool_initialized
             bad_pool = MagicMock()
             bad_pool._closed = False
             bad_pool.fetch = AsyncMock(
@@ -76,6 +80,7 @@ class TestDbResilience(unittest.TestCase):
                 mock_init.assert_not_awaited()
             finally:
                 database._pool = orig_pool
+                database._pool_initialized = orig_init
 
         asyncio.run(_scenario())
 
@@ -83,6 +88,7 @@ class TestDbResilience(unittest.TestCase):
         """init_pool enforces bounded command_timeout, idle recycle, and statement_cache_size=0."""
         async def _scenario():
             orig_pool = database._pool
+            orig_init = database._pool_initialized
             database._pool = None
             created_pool = MagicMock()
             created_pool._closed = False
@@ -96,6 +102,7 @@ class TestDbResilience(unittest.TestCase):
                 self.assertEqual(kwargs["statement_cache_size"], 0)
             finally:
                 database._pool = orig_pool
+                database._pool_initialized = orig_init
 
         asyncio.run(_scenario())
 
@@ -323,5 +330,71 @@ class TestDbResilience(unittest.TestCase):
                 self.assertEqual(mock_track.call_args.kwargs["channel_id"], "@deal_pulse_alerts")
             finally:
                 broadcaster._last_posted_product_ids.discard(777888)
+
+        asyncio.run(_scenario())
+
+    def test_cooldown_enforces_72h_dedup_window(self):
+        """Cooldown config and SQL deduplication enforce 72-hour non-repetition across IDs/SKUs/prefixes."""
+        from budgetby import config
+        from budgetby.engine import cooldown
+
+        self.assertGreaterEqual(config.PRICE_DROP_COOLDOWN_HOURS, 72)
+
+        async def _scenario():
+            cooldown._cooldown_cache.clear()
+            with patch("budgetby.database.fetchval", new_callable=AsyncMock, return_value=True) as mock_fv:
+                res = await cooldown.is_on_cooldown(123456)
+            self.assertTrue(res)
+            sql = mock_fv.call_args.args[0]
+            self.assertEqual(sql.count("INTERVAL '72 hours'"), 3)
+            self.assertNotIn("INTERVAL '24 hours'", sql)
+
+        asyncio.run(_scenario())
+
+    def test_verify_step_c_retries_503_and_rejects_stale_waf_fallback(self):
+        """Step C retries transient 503 to fetch true live price/MRP, and rejects >24h stale WAF fallbacks."""
+        import datetime as _dt
+
+        async def _scenario():
+            # Case 1: first scrape returns 503, retry succeeds with real lower live MRP
+            mock_scraper = MagicMock()
+            mock_scraper._do_scrape_product = AsyncMock(side_effect=[
+                {"error_code": 503},
+                {"title": "Edifice Watch", "current_price": 12595.0, "mrp": 13995.0, "in_stock": True},
+            ])
+            cand1 = {
+                "product_id": 21931,
+                "product_url": "https://www.amazon.in/dp/B00TEST123",
+                "affiliate_url": "https://www.amazon.in/dp/B00TEST123?tag=dealpulse21-21",
+                "current_price": 12596.0,
+                "mrp": 21640.0,
+                "last_checked": _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=5),
+            }
+            with patch("budgetby.scrapers.amazon.AmazonScraper", return_value=mock_scraper), \
+                 patch("budgetby.database.execute", new_callable=AsyncMock), \
+                 patch("asyncio.sleep", new_callable=AsyncMock):
+                ok1 = await broadcaster._verify_step_c_candidate(cand1, "amazon")
+
+            self.assertTrue(ok1)
+            self.assertTrue(cand1["_live_verified"])
+            self.assertEqual(cand1["posted_price"], 12595.0)
+            self.assertEqual(cand1["posted_mrp"], 13995.0)
+
+            # Case 2: persistent WAF block with stale (>24h) last_checked must be rejected cleanly
+            mock_waf = MagicMock()
+            mock_waf._do_scrape_product = AsyncMock(return_value={"error_code": 503})
+            cand2 = {
+                "product_id": 99999,
+                "product_url": "https://www.amazon.in/dp/B00TEST999",
+                "affiliate_url": "https://www.amazon.in/dp/B00TEST999?tag=dealpulse21-21",
+                "current_price": 999.0,
+                "mrp": 2999.0,
+                "last_checked": _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=30),
+            }
+            with patch("budgetby.scrapers.amazon.AmazonScraper", return_value=mock_waf), \
+                 patch("asyncio.sleep", new_callable=AsyncMock):
+                ok2 = await broadcaster._verify_step_c_candidate(cand2, "amazon")
+
+            self.assertFalse(ok2)
 
         asyncio.run(_scenario())

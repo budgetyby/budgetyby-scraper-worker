@@ -10,14 +10,14 @@ from budgetby.engine.evergreen import get_evergreen_cooldown_days
 logger = logging.getLogger("budgetby.engine.cooldown")
 
 _cooldown_cache: dict[int, tuple[bool, float]] = {}
-_CACHE_TTL_SECONDS = 300.0  # 5-minute in-memory cache for cooldown status — safe since cooldowns are 24h+
+_CACHE_TTL_SECONDS = 300.0  # 5-minute in-memory cache for cooldown status — safe since cooldowns are 72h+
 
 async def is_on_cooldown(product_id: int) -> bool:
     """
     3-Layer Permanent Cooldown & Deduplication Guard with memory caching:
-    1. Direct product_id cooldown in post_cooldowns and deals (last 24h)
-    2. SKU / ASIN / Platform ID cooldown in deals (last 24h)
-    3. Title & Variant Prefix cooldown across same platform in deals (last 24h, prevents color/size/pack variant duplicate spam)
+    1. Direct product_id cooldown in post_cooldowns and deals (last 72h)
+    2. SKU / ASIN / Platform ID cooldown in deals (last 72h)
+    3. Title & Variant Prefix cooldown across same platform in deals (last 72h, prevents color/size/pack variant duplicate spam)
     """
     if not product_id:
         return False
@@ -40,21 +40,21 @@ async def is_on_cooldown(product_id: int) -> bool:
                 -- 1. Direct product_id cooldown
                 SELECT 1 FROM post_cooldowns WHERE product_id = $1 AND expires_at > NOW()
                 UNION ALL
-                SELECT 1 FROM deals WHERE product_id = $1 AND posted_at > (NOW() - INTERVAL '24 hours')
+                SELECT 1 FROM deals WHERE product_id = $1 AND posted_at > (NOW() - INTERVAL '72 hours')
                 UNION ALL
-                -- 2. Duplicate SKU / ASIN / Platform ID posted in last 24 hours
+                -- 2. Duplicate SKU / ASIN / Platform ID posted in last 72 hours
                 SELECT 1 
                 FROM deals d
                 JOIN products p ON d.product_id = p.id
                 JOIN target_prod tp ON p.platform = tp.platform AND p.platform_id = tp.platform_id
-                WHERE d.posted_at > (NOW() - INTERVAL '24 hours')
+                WHERE d.posted_at > (NOW() - INTERVAL '72 hours')
                 UNION ALL
-                -- 3. Identical product Title or variant prefix posted in last 24 hours (prevents color/size/pack variant spam)
+                -- 3. Identical product Title or variant prefix posted in last 72 hours (prevents color/size/pack variant spam)
                 SELECT 1
                 FROM deals d
                 JOIN products p ON d.product_id = p.id
                 JOIN target_prod tp ON p.platform = tp.platform
-                WHERE d.posted_at > (NOW() - INTERVAL '24 hours')
+                WHERE d.posted_at > (NOW() - INTERVAL '72 hours')
                   AND (
                       (length(tp.norm_title) >= 8 AND LOWER(TRIM(p.title)) = tp.norm_title)
                       OR (length(tp.norm_title) >= 20 AND LEFT(LOWER(TRIM(p.title)), 30) = tp.title_prefix)

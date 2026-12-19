@@ -173,7 +173,9 @@ async def hunt_live_store_deal(platform: str) -> Optional[Dict[str, Any]]:
                 mrp = float(p.get("mrp") or price)
                 title = (p.get("title") or "").strip()
 
-                if price <= 0 or mrp <= price or len(title) <= 8:
+                if p.get("in_stock") is False or price <= 0 or mrp <= price or len(title) <= 8:
+                    continue
+                if mrp > (price * 10.0) or mrp > 500000:
                     continue
                 if title.lower() == "product" or any(title.lower().startswith(pref) for pref in ("dp/", "gp/", "product/")):
                     continue

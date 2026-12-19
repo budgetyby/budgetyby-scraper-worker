@@ -36,7 +36,7 @@ async def find_evergreen_deals(limit: int = 10, platform: str = None) -> list[Re
               AND NOT EXISTS (
                   SELECT 1 FROM deals d
                   WHERE d.product_id = p.id
-                    AND d.posted_at > (NOW() - INTERVAL '24 hours')
+                    AND d.posted_at > (NOW() - INTERVAL '72 hours')
               )
               {platform_filter}
             ORDER BY p.rating DESC NULLS LAST, p.id DESC

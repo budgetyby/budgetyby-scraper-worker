@@ -12,6 +12,7 @@ logger = logging.getLogger("budgetby.database")
 
 # Global connection pool
 _pool: asyncpg.Pool | None = None
+_pool_initialized: bool = False
 _pool_reset_locks: dict[int, object] = {}
 
 
@@ -25,11 +26,33 @@ def _get_reset_lock():
     return lock
 
 
+def _is_pool_usable(pool) -> bool:
+    import asyncio
+    if pool is None or getattr(pool, "_closed", False):
+        return False
+    pool_loop = getattr(pool, "_loop", None)
+    if isinstance(pool_loop, asyncio.AbstractEventLoop):
+        try:
+            running = asyncio.get_running_loop()
+            if pool_loop is not running or pool_loop.is_closed():
+                return False
+        except RuntimeError:
+            pass
+    return True
+
+
 async def init_pool() -> asyncpg.Pool:
     """Initialize the connection pool. Call once at startup."""
-    global _pool
-    if _pool is not None and not getattr(_pool, "_closed", False):
+    global _pool, _pool_initialized
+    if _is_pool_usable(_pool):
+        _pool_initialized = True
         return _pool
+    if _pool is not None and not getattr(_pool, "_closed", False):
+        try:
+            _pool.terminate()
+        except Exception:
+            pass
+        _pool = None
 
     import ssl
     import os
@@ -65,6 +88,7 @@ async def init_pool() -> asyncpg.Pool:
         pool_kwargs["ssl"] = ctx
 
     _pool = await asyncpg.create_pool(**pool_kwargs)
+    _pool_initialized = True
     logger.info(
         f"Database connection pool initialized to {host_to_use}:{config.DB_PORT} "
         f"(min={pool_min}, max={pool_max}, cmd_timeout={pool_kwargs['command_timeout']}s)"
@@ -74,9 +98,16 @@ async def init_pool() -> asyncpg.Pool:
 
 async def close_pool():
     """Close the connection pool. Call at shutdown."""
-    global _pool
+    global _pool, _pool_initialized
+    _pool_initialized = False
     if _pool:
-        await _pool.close()
+        try:
+            await _pool.close()
+        except Exception:
+            try:
+                _pool.terminate()
+            except Exception:
+                pass
         _pool = None
         logger.info("Database connection pool closed")
 
@@ -123,7 +154,7 @@ async def _reset_pool_after_error(failed_pool: asyncpg.Pool | None) -> None:
     global _pool
     lock = _get_reset_lock()
     async with lock:
-        if _pool is not None and _pool is not failed_pool and not getattr(_pool, "_closed", False):
+        if _is_pool_usable(_pool) and _pool is not failed_pool:
             return
         dead_pool = _pool
         _pool = None
@@ -148,9 +179,14 @@ async def _run_with_reconnect(op):
             try:
                 pool = get_pool()
             except RuntimeError:
+                if not _pool_initialized:
+                    raise
                 pool = await init_pool()
-            if pool is None or getattr(pool, "_closed", False):
-                pool = await init_pool()
+            if not _is_pool_usable(pool):
+                if _pool_initialized:
+                    pool = await init_pool()
+                else:
+                    raise RuntimeError("Database pool not initialized or closed.")
             return await op(pool)
         except Exception as exc:
             last_exc = exc

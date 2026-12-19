@@ -131,24 +131,49 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
         if not scr_cls:
             return True
 
-        live = await asyncio.wait_for(scr_cls()._do_scrape_product(url), timeout=8)
+        live = None
+        for attempt in range(2):
+            try:
+                live = await asyncio.wait_for(scr_cls()._do_scrape_product(url), timeout=9)
+            except Exception:
+                live = None
+            is_waf = (
+                not live
+                or live.get("error_code") in (403, 429, 503)
+                or (not (live.get("title") or "").strip() and float(live.get("current_price") or 0.0) <= 0)
+            )
+            if not is_waf:
+                break
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+
         if not live or live.get("error_code") in (403, 429, 503):
-            # Datacenter WAF/rate-limit (common on Flipkart/Myntra/Nykaa from GitHub Actions IPs):
-            # allow pre-verified catalog deals that already have a valid discount & branded shortlink.
+            # Datacenter WAF/rate-limit: allow ONLY if DB row was freshly checked within <= 24h;
+            # never post stale unverified DB prices/MRPs when store scrape is blocked.
+            lc_dt = cand.get("last_checked")
+            is_fresh_db = False
+            if isinstance(lc_dt, datetime):
+                if lc_dt.tzinfo is None:
+                    lc_dt = lc_dt.replace(tzinfo=timezone.utc)
+                is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 86400
             old_p = float(cand.get("current_price") or 0.0)
             old_m = float(cand.get("mrp") or 0.0)
             min_sav = float(getattr(config, "MIN_DEAL_SAVINGS_INR", 30.0))
             min_disc = float(getattr(config, "MIN_DEAL_DISCOUNT_PCT", 10.0)) / 100.0
             aff_u = str(cand.get("affiliate_url") or "")
             if (
-                old_p > 0
+                is_fresh_db
+                and old_p > 0
                 and old_m > old_p
+                and old_m <= (15.0 * old_p)
                 and (old_m - old_p) >= min_sav
                 and ((old_m - old_p) / old_m) >= min_disc
                 and is_strict_branded_shortlink(aff_u, store)
             ):
-                logger.debug(f"🛡️ [STEP C WAF FALLBACK] Allowing pre-verified {store} deal #{pid} (datacenter scrape blocked).")
+                cand["_live_verified"] = False
+                logger.debug(f"🛡️ [STEP C WAF FALLBACK] Allowing recently-checked {store} deal #{pid} (datacenter scrape blocked).")
                 return True
+            logger.info(f"🛡️ [STEP C GUARD] Skipped #{pid} ({store}): live check blocked and DB snapshot stale.")
             return False
 
         live_p = float(live.get("current_price") or 0.0)
@@ -156,9 +181,16 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
         if not bool(live.get("in_stock", True)) or live_p <= 0:
             # Guard: if scraper returned empty title + 0 price, treat as WAF block, not OOS
             if not (live.get("title") or "").strip() and live_p <= 0:
+                lc_dt = cand.get("last_checked")
+                is_fresh_db = False
+                if isinstance(lc_dt, datetime):
+                    if lc_dt.tzinfo is None:
+                        lc_dt = lc_dt.replace(tzinfo=timezone.utc)
+                    is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 86400
                 old_p = float(cand.get("current_price") or 0.0)
                 old_m = float(cand.get("mrp") or 0.0)
-                return old_p > 0 and old_m > old_p and is_strict_branded_shortlink(str(cand.get("affiliate_url") or ""), store)
+                cand["_live_verified"] = False
+                return is_fresh_db and old_p > 0 and old_m > old_p and is_strict_branded_shortlink(str(cand.get("affiliate_url") or ""), store)
             if pid:
                 await database.execute("UPDATE products SET in_stock = FALSE, last_checked = NOW() WHERE id = $1;", pid)
             return False
@@ -180,6 +212,7 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
             logger.info(f"🛡️ [STEP C GUARD] Skipped #{pid} ({store}): live ₹{live_p} / MRP ₹{live_m} has no valid discount.")
             return False
 
+        cand["_live_verified"] = True
         cand["current_price"] = live_p
         cand["posted_price"] = live_p
         cand["mrp"] = live_m
@@ -343,7 +376,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
             candidates = await database.fetch("""
                 WITH candidate_slice AS (
                     SELECT p.id, p.title, p.platform, p.product_url, p.affiliate_url, p.image_url,
-                           p.current_price, p.mrp, p.category, p.rating, p.all_time_low, p.min_30d
+                           p.current_price, p.mrp, p.category, p.rating, p.all_time_low, p.min_30d, p.last_checked
                     FROM products p
                     WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = $1
                     LIMIT 1500 OFFSET $5
@@ -353,7 +386,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                        'HOT_DEAL' as badge, NOW() as posted_at,
                        p.title, p.platform, p.product_url, p.affiliate_url, p.image_url,
                        p.current_price, p.mrp, p.category, p.rating,
-                       p.all_time_low, p.min_30d
+                       p.all_time_low, p.min_30d, p.last_checked
                 FROM candidate_slice p
                 WHERE p.current_price > 0 AND p.mrp > p.current_price
                   AND ((p.mrp - p.current_price) / p.mrp) >= $2
@@ -407,7 +440,7 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                 pool_dicts = [dict(r) for r in sorted_candidates]
                 _step_c_pool[store] = (pool_dicts, time.monotonic() + _STEP_C_POOL_TTL)
                 checks = 0
-                while pool_dicts and checks < 4:
+                while pool_dicts and checks < 6:
                     cand = pool_dicts.pop(0)
                     pid = cand.get("product_id")
                     if pid and pid not in exclude_ids and not await is_on_cooldown(pid):
@@ -555,8 +588,8 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
         broadcaster_stats["last_posted_at"] = datetime.now(timezone.utc).isoformat()
         logger.info(f"🚀 [POSTED #{broadcaster_stats['total_posted']}] Deal {pid} [{_last_posted_platform.upper()}]: {prod_dict.get('title', '')[:30]} → {channel_id}")
 
-        # Set strict cooldown (24h anti-spam / 7-day evergreen)
-        await set_cooldown(pid, getattr(config, "PRICE_DROP_COOLDOWN_HOURS", 24))
+        # Set strict 72h anti-spam cooldown (product ID, SKU/ASIN, and title/variant prefix)
+        await set_cooldown(pid, getattr(config, "PRICE_DROP_COOLDOWN_HOURS", 72))
 
         # Synchronize deal & product tables with current timestamp for website storefront
         posted_price = float(deal_row.get("posted_price") or prod_dict.get("current_price") or 0)
@@ -593,10 +626,10 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
                     min_30d = LEAST(COALESCE(NULLIF(min_30d, 0), current_price), current_price),
                     min_90d = LEAST(COALESCE(NULLIF(min_90d, 0), current_price), current_price),
                     last_price_change = NOW(),
-                    last_checked = NOW(),
+                    last_checked = CASE WHEN $3 THEN NOW() ELSE last_checked END,
                     affiliate_url = COALESCE($2, affiliate_url)
                 WHERE id = $1;
-            """, pid, aff_url)
+            """, pid, aff_url, bool(deal_row.get("_live_verified", True)))
 
             # Invalidate home SSR cache so deal appears in Just Dropped immediately without wiping query caches
             try:

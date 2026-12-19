@@ -228,8 +228,8 @@ MIN_REMINDER_DELAY_HOURS = 48
 # Duplicate expiry window (after 7 days = 168 hours, product history expires and is treated as fresh)
 DUPLICATE_EXPIRY_DAYS = 7
 
-# Anti-spam cooldown for price-drop & quick deals (minimum 24 hours)
-PRICE_DROP_COOLDOWN_HOURS = 24
+# Anti-spam cooldown for price-drop & quick deals (minimum 72 hours / 3 days)
+PRICE_DROP_COOLDOWN_HOURS = 72
 
 # Evergreen deal re-post cooldowns (days)
 EVERGREEN_COOLDOWN_DAYS = 7
