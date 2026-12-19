@@ -237,36 +237,24 @@ async def verify_and_ingest_single_deal(channel: str, post_id: int, raw_url: str
 
         # 4. Upsert product into local database
         # For Amazon, use official dealpulse associate tag.
-        # For non-Amazon, convert through our own EarnKaro/Cuelinks bot to ensure clicks attribute to our account.
+        # For Flipkart/Myntra/Ajio/Nykaa, always convert through our own EarnKaro bot/links.
         final_deal_url = None
         if platform == "amazon":
             final_deal_url = f"{clean_url}?tag={config.AMAZON_ASSOCIATE_TAG}"
-        elif is_monetized_affiliate_url(raw_url):
-            final_deal_url = raw_url
         else:
             try:
-                from budgetby.ingest.telegram_listener import convert_url_via_ek_bot, convert_url_via_cuelinks_bot
-                if platform in ("flipkart", "myntra", "ajio"):
+                from budgetby.ingest.telegram_listener import convert_url_via_ek_bot
+                if platform in ("flipkart", "myntra", "ajio", "nykaa"):
                     converted = await convert_url_via_ek_bot(clean_url, platform=platform, timeout=6.0)
-                    if converted and converted != clean_url:
-                        final_deal_url = converted
-                elif platform == "nykaa":
-                    converted = await convert_url_via_cuelinks_bot(clean_url, platform="nykaa", timeout=8.0)
                     if converted and converted != clean_url:
                         final_deal_url = converted
             except Exception as e:
                 logger.debug(f"Immediate channel convert notice: {e}")
             if not final_deal_url or not is_monetized_affiliate_url(final_deal_url):
-                if platform in ("flipkart", "myntra", "ajio"):
+                if platform in ("flipkart", "myntra", "ajio", "nykaa"):
                     try:
                         from budgetby.affiliate.earnkaro_links import build_earnkaro_url_sync
                         final_deal_url = build_earnkaro_url_sync(clean_url)
-                    except Exception:
-                        final_deal_url = clean_url
-                elif platform == "nykaa":
-                    try:
-                        from budgetby.affiliate.cuelinks_links import build_cuelinks_url_sync
-                        final_deal_url = build_cuelinks_url_sync(clean_url)
                     except Exception:
                         final_deal_url = clean_url
                 else:
