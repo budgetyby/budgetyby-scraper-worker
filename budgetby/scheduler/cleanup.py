@@ -15,21 +15,65 @@ async def daily_cleanup():
     """Orchestrates all daily maintenance."""
     try:
         logger.info("Starting daily cleanup...")
-        # 1. Price and MRP Sanity Guard
-        await database.execute("""
-            UPDATE products SET mrp = current_price WHERE current_price > mrp AND mrp > 0;
-            UPDATE products SET mrp = current_price WHERE (mrp > (15.0 * current_price) OR mrp > 500000) AND current_price > 0;
-            UPDATE products SET previous_price = NULL
-            WHERE previous_price IS NOT NULL AND current_price > 0
-              AND previous_price > GREATEST(NULLIF(mrp, 0), current_price) * 3.0;
-            DELETE FROM deals d USING products p
-            WHERE d.product_id = p.id AND p.current_price > 0
-              AND (p.mrp <= p.current_price OR p.in_stock = FALSE);
-            UPDATE daily_prices dp SET close_price = p.current_price, min_price = p.current_price
-            FROM products p WHERE dp.product_id = p.id AND p.mrp > 0 AND (dp.close_price > (p.mrp * 1.10) OR dp.min_price > (p.mrp * 1.10));
-            UPDATE daily_prices dp SET close_price = p.current_price, min_price = p.current_price
-            FROM products p WHERE dp.product_id = p.id AND p.current_price > 0 AND (dp.close_price > (p.current_price * 5.0) OR dp.close_price < (p.current_price * 0.2));
-        """)
+        # 1. Price and MRP Sanity Guard (chunked + fault-isolated so Nano Postgres never locks)
+        sanity_queries = [
+            ("fix mrp < current_price", """
+                UPDATE products SET mrp = current_price
+                WHERE id IN (SELECT id FROM products WHERE current_price > mrp AND mrp > 0 LIMIT 2000);
+            """),
+            ("fix inflated mrp", """
+                UPDATE products SET mrp = current_price
+                WHERE id IN (SELECT id FROM products WHERE (mrp > (15.0 * current_price) OR mrp > 500000) AND current_price > 0 LIMIT 2000);
+            """),
+            ("clear outlier previous_price", """
+                UPDATE products SET previous_price = NULL
+                WHERE id IN (
+                    SELECT id FROM products
+                    WHERE previous_price IS NOT NULL AND current_price > 0
+                      AND previous_price > GREATEST(NULLIF(mrp, 0), current_price) * 3.0
+                    LIMIT 2000
+                );
+            """),
+            ("prune invalid/oos deals", """
+                DELETE FROM deals
+                WHERE id IN (
+                    SELECT d.id FROM deals d
+                    JOIN products p ON d.product_id = p.id
+                    WHERE p.current_price > 0 AND (p.mrp <= p.current_price OR p.in_stock = FALSE)
+                    LIMIT 2000
+                );
+            """),
+            ("cap daily_prices above mrp", """
+                UPDATE daily_prices AS dp
+                SET close_price = fix.current_price, min_price = fix.current_price
+                FROM (
+                    SELECT dp2.product_id, dp2.date, p.current_price
+                    FROM daily_prices dp2
+                    JOIN products p ON dp2.product_id = p.id
+                    WHERE p.mrp > 0 AND (dp2.close_price > (p.mrp * 1.10) OR dp2.min_price > (p.mrp * 1.10))
+                    LIMIT 2000
+                ) fix
+                WHERE dp.product_id = fix.product_id AND dp.date = fix.date;
+            """),
+            ("fix daily_prices outliers", """
+                UPDATE daily_prices AS dp
+                SET close_price = fix.current_price, min_price = fix.current_price
+                FROM (
+                    SELECT dp2.product_id, dp2.date, p.current_price
+                    FROM daily_prices dp2
+                    JOIN products p ON dp2.product_id = p.id
+                    WHERE p.current_price > 0
+                      AND (dp2.close_price > (p.current_price * 5.0) OR dp2.close_price < (p.current_price * 0.2))
+                    LIMIT 2000
+                ) fix
+                WHERE dp.product_id = fix.product_id AND dp.date = fix.date;
+            """),
+        ]
+        for label, sql_stmt in sanity_queries:
+            try:
+                await database.execute(sql_stmt)
+            except Exception as sanity_err:
+                logger.warning(f"Cleanup sanity step '{label}' skipped: {sanity_err}")
 
         # 2. Compress raw rows older than 5 days into 3-day buckets (must run BEFORE cleanup)
         await database.compress_old_daily_prices()
@@ -39,21 +83,29 @@ async def daily_cleanup():
         await database.sync_daily_price_baselines()
         await database.finalize_expired_tracking()
         
-        # Prune promotional deals older than 30 days (prevents unbounded deals table growth)
+        # Prune promotional deals older than 30 days (chunked to avoid table locks)
         try:
             deleted_deals = await database.execute("""
                 DELETE FROM deals
-                WHERE posted_at < NOW() - INTERVAL '30 days';
+                WHERE id IN (
+                    SELECT id FROM deals
+                    WHERE posted_at < NOW() - INTERVAL '30 days'
+                    LIMIT 5000
+                );
             """)
             logger.info(f"Pruned old deals: {deleted_deals}")
         except Exception as e:
             logger.warning(f"Could not prune old deals: {e}")
         
-        # Prune ingested_channel_deals older than 14 days (prevents unbounded table growth)
+        # Prune ingested_channel_deals older than 14 days (chunked)
         try:
             deleted_icd = await database.execute("""
                 DELETE FROM ingested_channel_deals
-                WHERE created_at < NOW() - INTERVAL '14 days';
+                WHERE id IN (
+                    SELECT id FROM ingested_channel_deals
+                    WHERE created_at < NOW() - INTERVAL '14 days'
+                    LIMIT 5000
+                );
             """)
             logger.info(f"Pruned old ingested_channel_deals: {deleted_icd}")
         except Exception as e:
@@ -72,28 +124,57 @@ async def daily_cleanup():
         except Exception as e:
             logger.warning(f"Could not cleanup local MRP history: {e}")
             
-        # Archive OOS > DORMANT_THRESHOLD_DAYS
-        await database.execute(f"UPDATE products SET status = '{config.STATUS_DORMANT}' WHERE LOWER(status) = LOWER('{config.STATUS_TEMP_OOS}') AND last_checked < NOW() - INTERVAL '{config.DORMANT_THRESHOLD_DAYS} days'")
-        
-        # Delete OOS > DELETE_THRESHOLD_DAYS
-        await database.execute(f"DELETE FROM products WHERE LOWER(status) IN (LOWER('{config.STATUS_TEMP_OOS}'), LOWER('{config.STATUS_DORMANT}')) AND last_checked < NOW() - INTERVAL '{config.DELETE_THRESHOLD_DAYS} days'")
-
-        # Periodic VACUUM ANALYZE to reclaim dead tuple disk space without locks
+        # Archive OOS > DORMANT_THRESHOLD_DAYS (chunked)
         try:
-            for tbl in ['daily_prices', 'deals', 'ingested_channel_deals', 'post_cooldowns']:
-                await database.execute(f"VACUUM ANALYZE {tbl};")
+            await database.execute(f"""
+                UPDATE products SET status = '{config.STATUS_DORMANT}'
+                WHERE id IN (
+                    SELECT id FROM products
+                    WHERE LOWER(status) = LOWER('{config.STATUS_TEMP_OOS}')
+                      AND last_checked < NOW() - INTERVAL '{config.DORMANT_THRESHOLD_DAYS} days'
+                    LIMIT 2000
+                );
+            """)
         except Exception as e:
-            logger.debug(f"Daily maintenance VACUUM notice: {e}")
+            logger.warning(f"Could not archive dormant products: {e}")
         
-                # Decay stale Tier 1 products back to Tier 3 if no price change for 7 days
-        decayed = await database.execute("""
-            UPDATE products 
-            SET priority_tier = 3 
-            WHERE priority_tier = 1 
-              AND (last_price_change < NOW() - INTERVAL '7 days' OR last_price_change IS NULL)
-              AND LOWER(status) = 'active';
-        """)
-        logger.info(f"Decayed stale Tier 1 priority products to Tier 3: {decayed}")
+        # Delete OOS > DELETE_THRESHOLD_DAYS (chunked)
+        try:
+            await database.execute(f"""
+                DELETE FROM products
+                WHERE id IN (
+                    SELECT id FROM products
+                    WHERE LOWER(status) IN (LOWER('{config.STATUS_TEMP_OOS}'), LOWER('{config.STATUS_DORMANT}'))
+                      AND last_checked < NOW() - INTERVAL '{config.DELETE_THRESHOLD_DAYS} days'
+                    LIMIT 2000
+                );
+            """)
+        except Exception as e:
+            logger.warning(f"Could not delete expired OOS products: {e}")
+
+        # Periodic ANALYZE to keep planner statistics fresh without VACUUM locks
+        for tbl in ['daily_prices', 'deals', 'ingested_channel_deals', 'post_cooldowns']:
+            try:
+                await database.execute(f"ANALYZE {tbl};")
+            except Exception as e:
+                logger.debug(f"Daily maintenance ANALYZE notice on {tbl}: {e}")
+        
+        # Decay stale Tier 1 products back to Tier 3 if no price change for 7 days (chunked)
+        try:
+            decayed = await database.execute("""
+                UPDATE products 
+                SET priority_tier = 3 
+                WHERE id IN (
+                    SELECT id FROM products
+                    WHERE priority_tier = 1 
+                      AND (last_price_change < NOW() - INTERVAL '7 days' OR last_price_change IS NULL)
+                      AND LOWER(status) = 'active'
+                    LIMIT 5000
+                );
+            """)
+            logger.info(f"Decayed stale Tier 1 priority products to Tier 3: {decayed}")
+        except Exception as e:
+            logger.warning(f"Could not decay Tier 1 priority products: {e}")
 
         logger.info("Daily cleanup completed.")
     except Exception as e:
@@ -176,7 +257,14 @@ async def catchup_scan():
     """Catchup scan for missed high-priority products & automated title sanitization."""
     try:
         logger.info("Starting catchup scan and title sanitization...")
-        await database.execute("UPDATE products SET next_check = NOW() WHERE priority_tier = 1 OR current_price IS NULL")
+        await database.execute("""
+            UPDATE products SET next_check = NOW()
+            WHERE id IN (
+                SELECT id FROM products
+                WHERE priority_tier = 1 OR current_price IS NULL
+                LIMIT 5000
+            );
+        """)
         
         # Autonomous title sanitizer for all platforms
         rows = await database.fetch("""

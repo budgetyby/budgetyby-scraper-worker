@@ -12,12 +12,23 @@ logger = logging.getLogger("budgetby.database")
 
 # Global connection pool
 _pool: asyncpg.Pool | None = None
+_pool_reset_locks: dict[int, object] = {}
+
+
+def _get_reset_lock():
+    import asyncio
+    loop = asyncio.get_running_loop()
+    lock = _pool_reset_locks.get(id(loop))
+    if lock is None:
+        lock = asyncio.Lock()
+        _pool_reset_locks[id(loop)] = lock
+    return lock
 
 
 async def init_pool() -> asyncpg.Pool:
     """Initialize the connection pool. Call once at startup."""
     global _pool
-    if _pool is not None:
+    if _pool is not None and not getattr(_pool, "_closed", False):
         return _pool
 
     import ssl
@@ -35,23 +46,29 @@ async def init_pool() -> asyncpg.Pool:
         except socket.gaierror:
             host_to_use = "168.144.145.235"
 
+    pool_min = int(os.getenv("DB_POOL_MIN", "2"))
+    pool_max = int(os.getenv("DB_POOL_MAX", "10"))
     pool_kwargs = {
         "host": host_to_use,
         "port": config.DB_PORT,
         "database": config.DB_NAME,
         "user": config.DB_USER,
         "password": config.DB_PASSWORD,
-        "min_size": int(os.getenv("DB_POOL_MIN", "2")),
-        "max_size": int(os.getenv("DB_POOL_MAX", "10")),
-        "command_timeout": 60,
+        "min_size": pool_min,
+        "max_size": pool_max,
+        "command_timeout": int(os.getenv("DB_COMMAND_TIMEOUT_S", "25")),
         "timeout": 30,
+        "max_inactive_connection_lifetime": float(os.getenv("DB_MAX_INACTIVE_S", "180.0")),
         "statement_cache_size": 0,
     }
     if config.DB_SSL and str(config.DB_SSL).lower() not in ("disable", "false", "none", "0", ""):
         pool_kwargs["ssl"] = ctx
 
     _pool = await asyncpg.create_pool(**pool_kwargs)
-    logger.info(f"Database connection pool initialized to {host_to_use}:{config.DB_PORT} (min=2, max=20)")
+    logger.info(
+        f"Database connection pool initialized to {host_to_use}:{config.DB_PORT} "
+        f"(min={pool_min}, max={pool_max}, cmd_timeout={pool_kwargs['command_timeout']}s)"
+    )
     return _pool
 
 
@@ -79,35 +96,102 @@ async def acquire():
         yield conn
 
 
+def _is_transient_db_error(exc: Exception) -> bool:
+    if isinstance(
+        exc,
+        (
+            asyncpg.ConnectionDoesNotExistError,
+            asyncpg.ConnectionFailureError,
+            asyncpg.TooManyConnectionsError,
+            asyncpg.CannotConnectNowError,
+            ConnectionError,
+            BrokenPipeError,
+            EOFError,
+        ),
+    ):
+        return True
+    if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, asyncpg.InterfaceError):
+        msg = str(exc).lower()
+        return any(tok in msg for tok in ("closed", "pool", "connection", "released", "reset"))
+    return False
+
+
+async def _reset_pool_after_error(failed_pool: asyncpg.Pool | None) -> None:
+    import asyncio
+    global _pool
+    lock = _get_reset_lock()
+    async with lock:
+        if _pool is not None and _pool is not failed_pool and not getattr(_pool, "_closed", False):
+            return
+        dead_pool = _pool
+        _pool = None
+        if dead_pool is not None:
+            try:
+                await asyncio.wait_for(dead_pool.close(), timeout=3.0)
+            except Exception:
+                try:
+                    dead_pool.terminate()
+                except Exception:
+                    pass
+        await init_pool()
+
+
+async def _run_with_reconnect(op):
+    import asyncio
+    backoff_delays = (0.6, 1.8)
+    last_exc: Exception | None = None
+    for attempt in range(len(backoff_delays) + 1):
+        pool = None
+        try:
+            try:
+                pool = get_pool()
+            except RuntimeError:
+                pool = await init_pool()
+            if pool is None or getattr(pool, "_closed", False):
+                pool = await init_pool()
+            return await op(pool)
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= len(backoff_delays) or not _is_transient_db_error(exc):
+                raise
+            logger.warning(
+                f"Transient DB error ({type(exc).__name__}: {exc}); "
+                f"resetting pool and retrying ({attempt + 1}/{len(backoff_delays)})"
+            )
+            await asyncio.sleep(backoff_delays[attempt])
+            await _reset_pool_after_error(pool)
+    if last_exc is not None:
+        raise last_exc
+
+
 async def fetch(query: str, *args) -> list[asyncpg.Record]:
     """Execute a query and return all result rows."""
-    pool = get_pool()
-    return await pool.fetch(query, *args)
+    return await _run_with_reconnect(lambda pool: pool.fetch(query, *args))
 
 
 async def fetchrow(query: str, *args) -> asyncpg.Record | None:
     """Execute a query and return a single row (or None)."""
-    pool = get_pool()
-    return await pool.fetchrow(query, *args)
+    return await _run_with_reconnect(lambda pool: pool.fetchrow(query, *args))
 
 
 async def fetchval(query: str, *args):
     """Execute a query and return a single value."""
-    pool = get_pool()
-    return await pool.fetchval(query, *args)
+    return await _run_with_reconnect(lambda pool: pool.fetchval(query, *args))
 
 
 async def execute(query: str, *args) -> str:
     """Execute a query (INSERT/UPDATE/DELETE) and return status."""
-    pool = get_pool()
-    return await pool.execute(query, *args)
+    return await _run_with_reconnect(lambda pool: pool.execute(query, *args))
 
 
 async def executemany(query: str, args_list: list) -> None:
     """Execute a query with multiple argument sets (batch insert)."""
-    pool = get_pool()
-    async with pool.acquire() as conn:
-        await conn.executemany(query, args_list)
+    async def _op(pool: asyncpg.Pool) -> None:
+        async with pool.acquire() as conn:
+            await conn.executemany(query, args_list)
+    await _run_with_reconnect(_op)
 
 
 # ── Product-Specific Helpers ───────────────────────────────────────────

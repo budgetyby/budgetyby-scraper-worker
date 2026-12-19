@@ -332,9 +332,22 @@ async def main():
     # Check 10:15 AM IST video / 90m keepalive dispatch even before RUNNER GUARD exits on watchdog runs
     await commercial_dispatch_tick()
 
-    # Initialize shared database connection pool
+    # Initialize shared database connection pool with retry/backoff for transient DB restarts
     from budgetby import database
-    await database.init_pool()
+    init_backoffs = (10, 20, 30, 45)
+    for attempt in range(len(init_backoffs) + 1):
+        try:
+            await database.init_pool()
+            break
+        except Exception as db_err:
+            if attempt >= len(init_backoffs):
+                raise
+            delay_s = init_backoffs[attempt]
+            logger.warning(
+                f"⏳ [DB STARTUP] init_pool attempt {attempt + 1}/{len(init_backoffs) + 1} failed "
+                f"({type(db_err).__name__}: {db_err}); retrying in {delay_s}s..."
+            )
+            await asyncio.sleep(delay_s)
 
     # Distributed Lease Check on startup:
     # If another runner is already actively heartbeating, exit immediately to save runner minutes and prevent IP collision.
@@ -344,7 +357,11 @@ async def main():
     preempted_ids = {p.strip() for p in preempted_raw.split(",") if p.strip()}
     is_preempting_event = os.getenv("GITHUB_EVENT_NAME", "") in ("push", "workflow_dispatch")
     runner_id = os.getenv("GITHUB_RUN_ID") or f"runner_{os.getpid()}_{int(time.time())}"
-    lease = await database.get_telethon_lease()
+    lease = None
+    try:
+        lease = await database.get_telethon_lease()
+    except Exception as lease_err:
+        logger.warning(f"⚠️ [RUNNER GUARD] Transient error reading lease: {lease_err}; proceeding carefully.")
     lease_holder = str(lease.get("runner_id") or "") if lease else ""
     if lease_holder and lease_holder != str(runner_id):
         if lease_holder in preempted_ids or is_preempting_event:

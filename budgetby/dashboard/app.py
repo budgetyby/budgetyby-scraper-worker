@@ -1461,6 +1461,11 @@ async def get_public_stats():
             return_exceptions=True,
         )
         stats_row = stats_res if not isinstance(stats_res, Exception) else None
+        if stats_row is None and isinstance(stats_res, Exception):
+            stale_val, _ = await ram_cache.get_stale("public_stats")
+            if isinstance(stale_val, dict):
+                logger.warning(f"Serving stale public_stats after stats query error: {stats_res}")
+                return {**stale_val, "status": "stale"}
 
         total_prods = max(100000, stats_row["total_products"]) if stats_row else 157000
         total_deals = max(10000, stats_row["total_deals"]) if stats_row else 14000
@@ -1480,24 +1485,31 @@ async def get_public_stats():
                 for plat in ["amazon", "flipkart", "myntra", "ajio", "nykaa"]:
                     if plat not in by_platform:
                         by_platform[plat] = {"count": 25000, "max_discount": 70}
-                await ram_cache.set("stats_by_platform", by_platform, ttl=7200)
+                await ram_cache.set("stats_by_platform", by_platform, ttl=7200, stale_ttl=28800)
             else:
                 if isinstance(plat_res, Exception):
                     logger.debug(f"Platform stats fetch note: {plat_res}")
-                by_platform = {
-                    "amazon": {"count": 45000, "max_discount": 80},
-                    "flipkart": {"count": 40000, "max_discount": 75},
-                    "myntra": {"count": 35000, "max_discount": 70},
-                    "ajio": {"count": 25000, "max_discount": 70},
-                    "nykaa": {"count": 12000, "max_discount": 60}
-                }
+                stale_plat, _ = await ram_cache.get_stale("stats_by_platform")
+                if isinstance(stale_plat, dict):
+                    by_platform = stale_plat
+                else:
+                    by_platform = {
+                        "amazon": {"count": 45000, "max_discount": 80},
+                        "flipkart": {"count": 40000, "max_discount": 75},
+                        "myntra": {"count": 35000, "max_discount": 70},
+                        "ajio": {"count": 25000, "max_discount": 70},
+                        "nykaa": {"count": 12000, "max_discount": 60}
+                    }
 
         if drops_today is None:
-            drops_today = 30000
             if not isinstance(drops_res, Exception) and drops_res:
                 drops_today = int(drops_res)
-                await ram_cache.set("stats_drops_today", drops_today, ttl=3600)
+                await ram_cache.set("stats_drops_today", drops_today, ttl=3600, stale_ttl=28800)
+            else:
+                stale_drops, _ = await ram_cache.get_stale("stats_drops_today")
+                drops_today = int(stale_drops) if stale_drops else 30000
 
+        is_fallback_stats = stats_row is None
         result = {
             "total_products": total_prods,
             "total_deals": total_deals,
@@ -1508,11 +1520,20 @@ async def get_public_stats():
             "by_platform": by_platform,
             "latest_timestamp": latest_time.isoformat() if latest_time else None,
             "platforms": ["Amazon", "Flipkart", "Myntra", "Ajio", "Nykaa"],
-            "status": "live"
+            "status": "fallback" if is_fallback_stats else "live"
         }
-        await ram_cache.set("public_stats", result, ttl=1200)  # 20 min RAM cache for egress protection
+        await ram_cache.set(
+            "public_stats",
+            result,
+            ttl=60 if is_fallback_stats else 1200,
+            stale_ttl=120 if is_fallback_stats else 14400,
+        )  # 20m fresh + 4h stale resilience (short TTL for uncached fallback)
         return result
     except Exception as e:
+        stale_val, _ = await ram_cache.get_stale("public_stats")
+        if isinstance(stale_val, dict):
+            logger.warning(f"Serving stale public_stats after transient error: {e}")
+            return {**stale_val, "status": "stale"}
         logger.error(f"Error in get_public_stats: {e}", exc_info=True)
         return {
             "total_products": 150000,
@@ -1773,6 +1794,8 @@ async def get_public_price_drops(
     Returns massive 24-hour price drops & today's specials with pagination support.
     Calculates drop percentage, absolute rupee savings, previous price, and current price.
     """
+    cache_key = ""
+    base_drops_key = ""
     try:
         def _get_val(param, default=""):
             if hasattr(param, "default"):
@@ -2035,11 +2058,18 @@ async def get_public_price_drops(
                 "min_drop_pct": min_drop_pct_val,
                 "drops": drops
             }
-            await ram_cache.set(cache_key, result, ttl=900, stale_ttl=3600)
+            await ram_cache.set(cache_key, result, ttl=900, stale_ttl=14400)
             return result
 
         return await coalescer.run(cache_key, _fetch_drops)
     except Exception as e:
+        if cache_key:
+            stale_val, _ = await ram_cache.get_stale(cache_key)
+            if stale_val is None and base_drops_key and base_drops_key != cache_key:
+                stale_val, _ = await ram_cache.get_stale(base_drops_key)
+            if stale_val is not None:
+                logger.warning(f"Serving stale price drops for {cache_key} after error: {e}")
+                return stale_val
         logger.error(f"Error in get_public_price_drops: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2396,6 +2426,8 @@ async def get_public_deals(
     - Verified deals (price checked vs historical deals with no price increases) are always prioritized first.
     - If a search has no verified deals, marks it clearly and serves all matching catalog products with price history.
     """
+    cache_key = ""
+    base_key = ""
     try:
         page = int(page) if not hasattr(page, 'default') and str(page).isdigit() else 1
         limit = int(limit) if not hasattr(limit, 'default') and str(limit).isdigit() else 24
@@ -3175,11 +3207,18 @@ async def get_public_deals(
                 cache_ttl = 900
             else:
                 cache_ttl = 1800
-            await ram_cache.set(cache_key, result, ttl=cache_ttl, stale_ttl=3600)
+            await ram_cache.set(cache_key, result, ttl=cache_ttl, stale_ttl=14400)
             return result
 
         return await coalescer.run(cache_key, _fetch_deals)
     except Exception as e:
+        if cache_key:
+            stale_val, _ = await ram_cache.get_stale(cache_key)
+            if stale_val is None and base_key and base_key != cache_key:
+                stale_val, _ = await ram_cache.get_stale(base_key)
+            if stale_val is not None:
+                logger.warning(f"Serving stale deals feed for {cache_key} after error: {e}")
+                return stale_val
         logger.error(f"Error in get_public_deals: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch deals")
 
@@ -3418,10 +3457,17 @@ async def get_public_deal_detail(product_id: int) -> dict | None:
             "is_brand_new": is_brand_new
         }
         cache_ttl = 1800 if not keepa_graph_url else 1800
-        await ram_cache.set(cache_key, result, ttl=cache_ttl, stale_ttl=3600)
+        await ram_cache.set(cache_key, result, ttl=cache_ttl, stale_ttl=14400)
         return result
 
-    return await coalescer.run(cache_key, _fetch_deal_detail)
+    try:
+        return await coalescer.run(cache_key, _fetch_deal_detail)
+    except Exception as e:
+        stale_val, _ = await ram_cache.get_stale(cache_key)
+        if stale_val is not None:
+            logger.warning(f"Serving stale deal detail for product {product_id} after error: {e}")
+            return stale_val
+        raise
 
 
 @app.get("/api/public/deal/{product_id}")
@@ -3472,9 +3518,9 @@ async def api_public_deal_history_live(product_id: int):
         db_90d = float(prod["min_90d"]) if prod.get("min_90d") is not None else None
 
         res = await pull_and_sync_price_history(
-            product_id=prod["id"],
-            product_url=prod["product_url"] or "",
-            platform=prod["platform"] or "",
+            product_id=prod.get("id") or product_id,
+            product_url=prod.get("product_url") or "",
+            platform=prod.get("platform") or "",
             current_price=cp_val,
             created_at=prod.get("created_at"),
             db_execute_func=None,
@@ -3545,11 +3591,20 @@ async def api_public_deal_history_live(product_id: int):
                     p_obj["atl_date"] = res["atl_date"]
                 if res.get("keepa_graph_url"):
                     p_obj["keepa_graph_url"] = res["keepa_graph_url"]
-                await ram_cache.set(f"deal_detail:{product_id}", cached_detail, ttl=1800, stale_ttl=3600)
+                await ram_cache.set(f"deal_detail:{product_id}", cached_detail, ttl=1800, stale_ttl=14400)
             await ram_cache.delete(f"ssr_html:deal_detail:{product_id}")
         return res
 
-    return await coalescer.run(cache_key, _fetch_external_history)
+    try:
+        return await coalescer.run(cache_key, _fetch_external_history)
+    except HTTPException:
+        raise
+    except Exception as e:
+        stale_hist, _ = await ram_cache.get_stale(cache_key)
+        if stale_hist is not None:
+            logger.warning(f"Serving stale live history for product {product_id} after error: {e}")
+            return stale_hist
+        raise
 
 
 @app.get("/api/public/amazon-keepa-graph/{asin}")

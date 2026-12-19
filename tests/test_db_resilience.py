@@ -1,0 +1,274 @@
+"""
+Tests for Nano PostgreSQL resilience, pool auto-recovery, bounded Step C & cleanup SQL,
+and dashboard stale-cache fallback during transient DB blips.
+"""
+
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+import asyncpg
+from fastapi.testclient import TestClient
+
+from budgetby import broadcaster, database, fast_rechecker
+from budgetby.dashboard.app import app, ram_cache
+from budgetby.scheduler import cleanup
+
+
+class TestDbResilience(unittest.TestCase):
+
+    def setUp(self):
+        self.client = TestClient(app)
+        ram_cache.clear()
+        broadcaster._step_c_pool.clear()
+        broadcaster._step_b_empty_until.clear()
+
+    def tearDown(self):
+        ram_cache.clear()
+
+    def test_database_run_with_reconnect_recovers_from_connection_drop(self):
+        """Transient asyncpg connection drop resets pool and succeeds on retry."""
+        async def _scenario():
+            orig_pool = database._pool
+            old_pool = MagicMock()
+            old_pool._closed = False
+            old_pool.fetch = AsyncMock(
+                side_effect=asyncpg.ConnectionDoesNotExistError("connection lost")
+            )
+            old_pool.close = AsyncMock()
+
+            new_pool = MagicMock()
+            new_pool._closed = False
+            new_pool.fetch = AsyncMock(return_value=[{"id": 42}])
+
+            database._pool = old_pool
+
+            async def _fake_init():
+                database._pool = new_pool
+                return new_pool
+
+            try:
+                with patch("budgetby.database.init_pool", side_effect=_fake_init), \
+                     patch("asyncio.sleep", new_callable=AsyncMock):
+                    rows = await database.fetch("SELECT 42 as id")
+                self.assertEqual(rows, [{"id": 42}])
+                old_pool.close.assert_awaited()
+                new_pool.fetch.assert_awaited_once()
+            finally:
+                database._pool = orig_pool
+
+        asyncio.run(_scenario())
+
+    def test_database_does_not_retry_non_transient_sql_errors(self):
+        """Deterministic SQL syntax errors fail fast without pool reset or retries."""
+        async def _scenario():
+            orig_pool = database._pool
+            bad_pool = MagicMock()
+            bad_pool._closed = False
+            bad_pool.fetch = AsyncMock(
+                side_effect=asyncpg.PostgresSyntaxError("syntax error near x")
+            )
+            database._pool = bad_pool
+            try:
+                with patch("budgetby.database.init_pool", new_callable=AsyncMock) as mock_init, \
+                     self.assertRaises(asyncpg.PostgresSyntaxError):
+                    await database.fetch("SELEC x")
+                bad_pool.fetch.assert_awaited_once()
+                mock_init.assert_not_awaited()
+            finally:
+                database._pool = orig_pool
+
+        asyncio.run(_scenario())
+
+    def test_database_pool_kwargs_enforce_nano_protections(self):
+        """init_pool enforces bounded command_timeout, idle recycle, and statement_cache_size=0."""
+        async def _scenario():
+            orig_pool = database._pool
+            database._pool = None
+            created_pool = MagicMock()
+            created_pool._closed = False
+            try:
+                with patch("asyncpg.create_pool", new_callable=AsyncMock, return_value=created_pool) as mock_create:
+                    await database.init_pool()
+                mock_create.assert_awaited_once()
+                kwargs = mock_create.call_args.kwargs
+                self.assertLessEqual(kwargs["command_timeout"], 30)
+                self.assertEqual(kwargs["max_inactive_connection_lifetime"], 180.0)
+                self.assertEqual(kwargs["statement_cache_size"], 0)
+            finally:
+                database._pool = orig_pool
+
+        asyncio.run(_scenario())
+
+    def test_dashboard_serves_stale_cache_on_db_outage(self):
+        """Expired-fresh/active-stale RAM cache prevents HTTP 500 or dummy fallback during DB blip."""
+        import time
+
+        async def _seed_stale():
+            await ram_cache.set(
+                "public_stats",
+                {
+                    "total_products": 166254,
+                    "total_deals": 44207,
+                    "active_deals": 44207,
+                    "lifetime_deals": 44207,
+                    "deals_today": 110,
+                    "drops_today": 31000,
+                    "by_platform": {"amazon": {"count": 40000, "max_discount": 80}},
+                    "latest_timestamp": None,
+                    "platforms": ["Amazon", "Flipkart", "Myntra", "Ajio", "Nykaa"],
+                    "status": "live",
+                },
+                ttl=-1,
+                stale_ttl=3600,
+            )
+            await ram_cache.set(
+                "deal_detail:987654",
+                {
+                    "product": {"product_id": 987654, "title": "Cached Watch", "platform": "amazon"},
+                    "price_history": [],
+                    "history_count": 0,
+                    "has_dense_history": False,
+                    "is_brand_new": False,
+                },
+                ttl=-1,
+                stale_ttl=3600,
+            )
+
+        asyncio.run(_seed_stale())
+
+        # Warm real deals & drops cache keys via actual endpoints, then expire fresh_until only
+        warm_deal_rows = [{
+            "deal_id": 10, "product_id": 101, "title": "Cached Sony Headphones",
+            "platform": "amazon", "category": "electronics", "product_url": "https://www.amazon.in/dp/B001",
+            "affiliate_url": "https://www.amazon.in/dp/B001?tag=dealpulse21-21", "image_url": "https://img.example.com/1.jpg",
+            "rating": 4.5, "review_count": 120, "current_price": 799.0, "mrp": 1999.0,
+            "previous_price": 1499.0, "min_30d": 799.0, "all_time_low": 799.0,
+            "in_stock": True, "status": "ACTIVE", "last_checked": None,
+            "is_verified": True, "badge": "LOOT", "deal_score": 92.0,
+            "deal_time": None, "relevance_score": 0,
+        }]
+        warm_drop_rows = [{
+            "product_id": 202, "deal_id": 20, "title": "Cached Nike Shoes", "platform": "ajio",
+            "category": "footwear", "current_price": 1499.0, "previous_price": 2499.0,
+            "mrp": 3999.0, "drop_pct": 40.0, "drop_amount": 1000.0,
+            "is_verified_deal": True, "badge": "HOT_DEAL",
+            "image_url": "https://img.example.com/2.jpg", "product_url": "https://www.ajio.com/p/202",
+            "affiliate_url": "https://ajiio.in/abc", "rating": 4.4, "review_count": 80,
+            "last_price_change": None, "total_count": 1,
+        }]
+        with patch("budgetby.database.fetch", new_callable=AsyncMock, return_value=warm_deal_rows), \
+             patch("budgetby.database.fetchval", new_callable=AsyncMock, return_value=1):
+            self.assertEqual(self.client.get("/api/public/deals").status_code, 200)
+        with patch("budgetby.database.fetch", new_callable=AsyncMock, return_value=warm_drop_rows), \
+             patch("budgetby.database.fetchval", new_callable=AsyncMock, return_value=1):
+            self.assertEqual(self.client.get("/api/public/price-drops").status_code, 200)
+
+        now_m = time.monotonic()
+        for k, (v, _, s_exp) in list(ram_cache._cache.items()):
+            ram_cache._cache[k] = (v, now_m - 1.0, max(s_exp, now_m + 3600.0))
+
+        with patch("budgetby.database.fetchrow", new_callable=AsyncMock, side_effect=ConnectionError("db restarting")), \
+             patch("budgetby.database.fetch", new_callable=AsyncMock, side_effect=ConnectionError("db restarting")), \
+             patch("budgetby.database.fetchval", new_callable=AsyncMock, side_effect=ConnectionError("db restarting")):
+            r_stats = self.client.get("/api/public/stats")
+            self.assertEqual(r_stats.status_code, 200)
+            self.assertEqual(r_stats.json()["status"], "stale")
+            self.assertEqual(r_stats.json()["total_products"], 166254)
+
+            r_deals = self.client.get("/api/public/deals")
+            self.assertEqual(r_deals.status_code, 200)
+            self.assertEqual(r_deals.json()["deals"][0]["title"], "Cached Sony Headphones")
+
+            r_drops = self.client.get("/api/public/price-drops")
+            self.assertEqual(r_drops.status_code, 200)
+            self.assertEqual(r_drops.json()["drops"][0]["title"], "Cached Nike Shoes")
+
+            r_detail = self.client.get("/api/public/deal/987654")
+            self.assertEqual(r_detail.status_code, 200)
+            self.assertEqual(r_detail.json()["product"]["title"], "Cached Watch")
+
+    def test_fast_rechecker_recovers_after_transient_pool_error(self):
+        """fast_rechecker retries and resets DB pool cleanly on startup/query drops."""
+        async def _scenario():
+            fetch_calls = {"count": 0}
+
+            async def _fake_fetch(query, *args):
+                fetch_calls["count"] += 1
+                if fetch_calls["count"] == 1:
+                    raise asyncpg.ConnectionDoesNotExistError("supavisor dropped idle conn")
+                return []
+
+            with patch("budgetby.database.init_pool", new_callable=AsyncMock) as mock_init, \
+                 patch("budgetby.database.close_pool", new_callable=AsyncMock) as mock_close, \
+                 patch("budgetby.database.fetch", side_effect=_fake_fetch), \
+                 patch("asyncio.sleep", new_callable=AsyncMock):
+                stats = await fast_rechecker.run_store_recheck("nykaa", limit=2, concurrency=1)
+
+            self.assertEqual(stats, {"checked": 0, "unchanged": 0, "updated": 0, "drops": 0, "blocked": 0})
+            self.assertGreaterEqual(mock_init.await_count, 2)
+            self.assertGreaterEqual(mock_close.await_count, 2)
+
+        asyncio.run(_scenario())
+
+    def test_broadcaster_step_c_uses_bounded_candidate_slice(self):
+        """Step C uses a bounded LIMIT 1500 CTE slice instead of scanning the full store table."""
+        async def _scenario():
+            fake_cand = {
+                "product_id": 555,
+                "posted_price": 499.0,
+                "posted_mrp": 999.0,
+                "deal_score": 50.0,
+                "badge": "HOT_DEAL",
+                "title": "Sample Verified Jacket",
+                "platform": "amazon",
+                "product_url": "https://www.amazon.in/dp/B000TEST12",
+                "affiliate_url": "https://www.amazon.in/dp/B000TEST12?tag=dealpulse21-21",
+                "image_url": "https://img.example.com/p.jpg",
+                "current_price": 499.0,
+                "mrp": 999.0,
+                "category": "fashion",
+                "rating": 4.3,
+                "all_time_low": 499.0,
+                "min_30d": 499.0,
+            }
+            with patch("budgetby.database.fetchrow", new_callable=AsyncMock, return_value=None), \
+                 patch("budgetby.database.fetch", new_callable=AsyncMock, return_value=[fake_cand]) as mock_fetch, \
+                 patch("budgetby.broadcaster.is_on_cooldown", new_callable=AsyncMock, return_value=False), \
+                 patch("budgetby.broadcaster._verify_step_c_candidate", new_callable=AsyncMock, return_value=True):
+                cand = await broadcaster._fetch_deal_candidate_for_store("amazon", set(), skip_hunter=True)
+
+            self.assertIsNotNone(cand)
+            sql_text = mock_fetch.call_args.args[0]
+            self.assertIn("WITH candidate_slice AS", sql_text)
+            self.assertIn("LIMIT 1500 OFFSET", sql_text)
+
+        asyncio.run(_scenario())
+
+    def test_cleanup_uses_chunked_limits_and_survives_step_failure(self):
+        """daily_cleanup isolates steps, chunks product/deal writes, and avoids VACUUM locks."""
+        async def _scenario():
+            executed_sql = []
+
+            async def _fake_execute(query, *args):
+                executed_sql.append(query)
+                if len(executed_sql) == 1:
+                    raise RuntimeError("transient statement cancel")
+                return "UPDATE 0"
+
+            with patch("budgetby.database.execute", side_effect=_fake_execute), \
+                 patch("budgetby.database.compress_old_daily_prices", new_callable=AsyncMock), \
+                 patch("budgetby.database.cleanup_old_daily_prices", new_callable=AsyncMock), \
+                 patch("budgetby.database.sync_daily_price_baselines", new_callable=AsyncMock), \
+                 patch("budgetby.database.finalize_expired_tracking", new_callable=AsyncMock), \
+                 patch("budgetby.engine.cooldown.cleanup_expired_cooldowns", new_callable=AsyncMock), \
+                 patch("budgetby.local_db.cleanup_old_mrp_history", new_callable=AsyncMock):
+                await cleanup.daily_cleanup()
+
+            self.assertGreaterEqual(len(executed_sql), 10)
+            for sql in executed_sql:
+                self.assertNotIn("VACUUM", sql.upper())
+                if any(tbl in sql.upper() for tbl in ("PRODUCTS", "DEALS", "DAILY_PRICES", "INGESTED_CHANNEL_DEALS")):
+                    if not sql.strip().upper().startswith("ANALYZE"):
+                        self.assertIn("LIMIT ", sql.upper(), f"Unbounded cleanup query: {sql}")
+
+        asyncio.run(_scenario())

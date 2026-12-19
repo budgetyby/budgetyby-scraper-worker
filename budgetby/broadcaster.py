@@ -335,17 +335,27 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
 
         exclude_arr = [int(i) for i in list(exclude_ids)[-300:] if str(i).isdigit()]
         min_savings_inr = float(getattr(config, "MIN_DEAL_SAVINGS_INR", 30.0))
-        for min_disc in (0.25, 0.15, 0.08):
+        import time as _t
+        step_c_offset = ((int(_t.time()) // 900) * 500) % 3000
+        slice_offsets = (step_c_offset, 0) if step_c_offset > 0 else (0,)
+        candidates = []
+        for slice_offset in slice_offsets:
             candidates = await database.fetch("""
+                WITH candidate_slice AS (
+                    SELECT p.id, p.title, p.platform, p.product_url, p.affiliate_url, p.image_url,
+                           p.current_price, p.mrp, p.category, p.rating, p.all_time_low, p.min_30d
+                    FROM products p
+                    WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = $1
+                    LIMIT 1500 OFFSET $5
+                )
                 SELECT p.id as product_id, p.current_price as posted_price, p.mrp as posted_mrp,
                        ROUND((((p.mrp - p.current_price)/NULLIF(p.mrp,0)) * 100)::numeric, 1) as deal_score,
                        'HOT_DEAL' as badge, NOW() as posted_at,
                        p.title, p.platform, p.product_url, p.affiliate_url, p.image_url,
                        p.current_price, p.mrp, p.category, p.rating,
                        p.all_time_low, p.min_30d
-                FROM products p
-                WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = $1
-                  AND p.current_price > 0 AND p.mrp > p.current_price
+                FROM candidate_slice p
+                WHERE p.current_price > 0 AND p.mrp > p.current_price
                   AND ((p.mrp - p.current_price) / p.mrp) >= $2
                   AND (p.mrp - p.current_price) >= $4
                   AND LENGTH(TRIM(COALESCE(p.title, ''))) > 8
@@ -369,8 +379,13 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                       WHERE c.product_id = p.id
                         AND c.expires_at > NOW()
                   )
+                ORDER BY CASE
+                    WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.25 THEN 0
+                    WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.15 THEN 1
+                    ELSE 2
+                END
                 LIMIT 25;
-            """, store, min_disc, exclude_arr, min_savings_inr)
+            """, store, 0.08, exclude_arr, min_savings_inr, slice_offset)
 
             if candidates:
                 _brand_doms = {
