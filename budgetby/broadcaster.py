@@ -564,8 +564,9 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
         savings = max(0.0, posted_mrp - posted_price)
         savings_pct = (savings / posted_mrp * 100) if posted_mrp > 0 else 0.0
 
+        posted_deal_id = None
         try:
-            await database.execute("""
+            posted_deal_id = await database.fetchval("""
                 INSERT INTO deals (
                     product_id, deal_type, posted_price, posted_mrp,
                     savings_amount, savings_pct, deal_score, badge,
@@ -582,7 +583,8 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
                     badge = EXCLUDED.badge,
                     deal_type = 'price_drop',
                     source_channel = EXCLUDED.source_channel,
-                    posted_at = NOW();
+                    posted_at = NOW()
+                RETURNING id;
             """, pid, posted_price, posted_mrp, savings, savings_pct, score, badge)
 
             await database.execute("""
@@ -607,16 +609,18 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
 
         if message_id:
             try:
-                await database.insert_deal_tracking(
-                    deal_id=deal_row.get("deal_id") or 0,
-                    product_id=pid,
-                    message_id=message_id,
-                    channel_id=channel_id,
-                    caption=caption,
-                    price=posted_price
-                )
+                effective_deal_id = int(posted_deal_id or deal_row.get("deal_id") or 0)
+                if effective_deal_id > 0:
+                    await database.insert_deal_tracking(
+                        deal_id=effective_deal_id,
+                        product_id=pid,
+                        message_id=message_id,
+                        channel_id=channel_id,
+                        caption=caption,
+                        price=posted_price
+                    )
             except Exception as tr_err:
-                logger.debug(f"Tracking insert notice: {tr_err}")
+                logger.warning(f"Tracking insert notice for product {pid}: {tr_err}")
 
         return True
 

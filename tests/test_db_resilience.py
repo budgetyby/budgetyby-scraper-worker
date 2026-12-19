@@ -272,3 +272,56 @@ class TestDbResilience(unittest.TestCase):
                         self.assertIn("LIMIT ", sql.upper(), f"Unbounded cleanup query: {sql}")
 
         asyncio.run(_scenario())
+
+    def test_broadcaster_logs_real_deal_id_to_deal_tracking(self):
+        """broadcast_single_deal resolves RETURNING id so Step A/C deals log valid deal_tracking rows."""
+        async def _scenario():
+            fake_resp = MagicMock()
+            fake_resp.status_code = 200
+            fake_resp.json.return_value = {"ok": True, "result": {"message_id": 888999}}
+
+            fake_session = MagicMock()
+            fake_session.__aenter__ = AsyncMock(return_value=fake_session)
+            fake_session.__aexit__ = AsyncMock(return_value=False)
+            fake_session.post = AsyncMock(return_value=fake_resp)
+
+            deal_row = {
+                "deal_id": 0,
+                "product_id": 777888,
+                "posted_price": 499.0,
+                "posted_mrp": 1299.0,
+                "deal_score": 82.0,
+                "badge": "HOT_DEAL",
+                "title": "Tracked Test Sneaker",
+                "platform": "amazon",
+                "product_url": "https://www.amazon.in/dp/B000TRACK1",
+                "affiliate_url": "https://www.amazon.in/dp/B000TRACK1?tag=dealpulse21-21",
+                "image_url": "",
+                "current_price": 499.0,
+                "mrp": 1299.0,
+                "category": "footwear",
+                "rating": 4.4,
+            }
+            try:
+                with patch("budgetby.broadcaster.config.TELEGRAM_BOT_TOKEN", "dummy-token"), \
+                     patch("budgetby.broadcaster.config.TELEGRAM_CHANNEL_ID", "@deal_pulse_alerts"), \
+                     patch("budgetby.broadcaster.AsyncSession", return_value=fake_session), \
+                     patch("budgetby.broadcaster.is_on_cooldown", new_callable=AsyncMock, return_value=False), \
+                     patch("budgetby.broadcaster.set_cooldown", new_callable=AsyncMock), \
+                     patch("budgetby.broadcaster.get_or_create_affiliate_link", new_callable=AsyncMock, return_value="https://www.amazon.in/dp/B000TRACK1?tag=dealpulse21-21"), \
+                     patch("budgetby.database.fetchval", new_callable=AsyncMock, return_value=9876) as mock_fetchval, \
+                     patch("budgetby.database.execute", new_callable=AsyncMock), \
+                     patch("budgetby.database.insert_deal_tracking", new_callable=AsyncMock) as mock_track:
+                    ok = await broadcaster.broadcast_single_deal(deal_row)
+
+                self.assertTrue(ok)
+                self.assertIn("RETURNING id", mock_fetchval.call_args.args[0])
+                mock_track.assert_awaited_once()
+                self.assertEqual(mock_track.call_args.kwargs["deal_id"], 9876)
+                self.assertEqual(mock_track.call_args.kwargs["product_id"], 777888)
+                self.assertEqual(mock_track.call_args.kwargs["message_id"], 888999)
+                self.assertEqual(mock_track.call_args.kwargs["channel_id"], "@deal_pulse_alerts")
+            finally:
+                broadcaster._last_posted_product_ids.discard(777888)
+
+        asyncio.run(_scenario())
