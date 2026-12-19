@@ -352,7 +352,7 @@ class TestDbResilience(unittest.TestCase):
         asyncio.run(_scenario())
 
     def test_verify_step_c_retries_503_and_rejects_stale_waf_fallback(self):
-        """Step C retries transient 503 to fetch true live price/MRP, and rejects >24h stale WAF fallbacks."""
+        """Step C retries transient 503 to fetch true live price/MRP, and rejects >72h stale WAF fallbacks."""
         import datetime as _dt
 
         async def _scenario():
@@ -380,7 +380,7 @@ class TestDbResilience(unittest.TestCase):
             self.assertEqual(cand1["posted_price"], 12595.0)
             self.assertEqual(cand1["posted_mrp"], 13995.0)
 
-            # Case 2: persistent WAF block with stale (>24h) last_checked must be rejected cleanly
+            # Case 2: persistent WAF block with stale (>72h) last_checked must be rejected cleanly
             mock_waf = MagicMock()
             mock_waf._do_scrape_product = AsyncMock(return_value={"error_code": 503})
             cand2 = {
@@ -389,7 +389,7 @@ class TestDbResilience(unittest.TestCase):
                 "affiliate_url": "https://www.amazon.in/dp/B00TEST999?tag=dealpulse21-21",
                 "current_price": 999.0,
                 "mrp": 2999.0,
-                "last_checked": _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=30),
+                "last_checked": _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=80),
             }
             with patch("budgetby.scrapers.amazon.AmazonScraper", return_value=mock_waf), \
                  patch("asyncio.sleep", new_callable=AsyncMock):
@@ -398,3 +398,91 @@ class TestDbResilience(unittest.TestCase):
             self.assertFalse(ok2)
 
         asyncio.run(_scenario())
+
+    def test_channel_affiliate_and_step_c_fresh_72h_priority(self):
+        """Nykaa allows EarnKaro tracking links (not Cuelinks), while FK/Myntra/Ajio stay strict shortlinks, and Step C queries 72h-fresh candidates first."""
+        ek_nykaa = "https://www.nykaa.com/p/123?affid=affgrowth&affExtParam1=ENKR99&affExtParam2=5549565"
+        self.assertTrue(broadcaster._has_channel_affiliate("https://ekaro.in/enkr123", "nykaa"))
+        self.assertTrue(broadcaster._has_channel_affiliate(ek_nykaa, "nykaa"))
+        self.assertFalse(broadcaster._has_channel_affiliate("https://clnk.in/abc", "nykaa"))
+        self.assertFalse(broadcaster._has_channel_affiliate("https://www.nykaa.com/p/123", "nykaa"))
+
+        # Flipkart/Myntra/Ajio must remain strict shortlinks for Telegram channel posts
+        self.assertFalse(broadcaster._has_channel_affiliate(
+            "https://www.flipkart.com/p/1?affid=affgrowth&affExtParam2=5549565", "flipkart"
+        ))
+        self.assertTrue(broadcaster._has_channel_affiliate("https://fktr.in/abc123", "flipkart"))
+        self.assertTrue(broadcaster._has_channel_affiliate("https://myntr.it/abc123", "myntra"))
+        self.assertTrue(broadcaster._has_channel_affiliate("https://ajiio.in/abc123", "ajio"))
+        self.assertTrue(broadcaster._has_channel_affiliate(
+            "https://www.amazon.in/dp/B000TEST12?tag=dealpulse21-21", "amazon"
+        ))
+
+        # Step C candidate query must try 72h-fresh rows first before scanning broader pool
+        async def _scenario():
+            seen_sqls = []
+
+            async def _fake_fetch(sql, *args):
+                seen_sqls.append(sql)
+                return []
+
+            with patch("budgetby.database.fetchrow", new_callable=AsyncMock, return_value=None), \
+                 patch("budgetby.database.fetch", side_effect=_fake_fetch):
+                res = await broadcaster._fetch_deal_candidate_for_store("flipkart", set(), skip_hunter=True)
+
+            self.assertIsNone(res)
+            self.assertGreaterEqual(len(seen_sqls), 2)
+            self.assertIn("p.last_checked >= NOW() - INTERVAL '72 hours'", seen_sqls[0])
+            self.assertNotIn("p.last_checked >= NOW() - INTERVAL '72 hours'", seen_sqls[-1])
+
+        asyncio.run(_scenario())
+
+    def test_nykaa_discover_raw_decode_trailing_js(self):
+        """nykaa_discover extracts real price and MRP from window.__PRELOADED_STATE__ even with trailing JS statements."""
+        import json
+        from budgetby.discovery import nykaa_discover
+
+        payload = {
+            "categoryListing": {
+                "listingData": {
+                    "products": [
+                        {
+                            "productId": "987654",
+                            "slug": "bella-vita-perfume/p/987654",
+                            "title": "Bella Vita Luxury Perfume",
+                            "price": 299,
+                            "mrp": 649,
+                            "rating": 4.4,
+                            "ratingCount": 120,
+                            "imageUrl": "https://images-static.nykaa.com/media/catalog/product/tr:w-200/a.jpg",
+                        }
+                    ]
+                }
+            }
+        }
+        state_json = json.dumps(payload)
+        fake_html = f"<script>window.__PRELOADED_STATE__ = {state_json};window.__OTHER_VAR__={{}};</script>"
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = fake_html
+
+        mock_session = MagicMock()
+        mock_session.get = AsyncMock(return_value=mock_resp)
+        mock_cm = MagicMock()
+        mock_cm.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_cm.__aexit__ = AsyncMock(return_value=False)
+
+        async def _scenario():
+            with patch("budgetby.discovery.nykaa_discover.AsyncSession", return_value=mock_cm), \
+                 patch("asyncio.sleep", new_callable=AsyncMock):
+                return await nykaa_discover.discover_category("fragrance/c/8446", pages=1, sort="discount")
+
+        items = asyncio.run(_scenario())
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["current_price"], 299.0)
+        self.assertEqual(items[0]["mrp"], 649.0)
+        self.assertEqual(items[0]["platform_id"], "987654")
+        self.assertIn("affid=affgrowth", items[0]["affiliate_url"])
+
+

@@ -33,9 +33,23 @@ from budgetby import config, database
 from budgetby.bot.templates import format_mega_deal, format_today_deal
 from budgetby.cloud_scraper import (
     get_or_create_affiliate_link,
+    is_bot_in_cooldown,
     is_strict_branded_shortlink,
+    is_valid_affiliate_shortlink,
 )
 from budgetby.engine.cooldown import is_on_cooldown, set_cooldown
+
+
+def _has_channel_affiliate(url: str, platform: str) -> bool:
+    """Shortlinks required for AMZ/FK/MYN/AJIO; Nykaa prefers ekaro.in or EarnKaro tracked link (never clnk.in)."""
+    if not url:
+        return False
+    plat = (platform or "").lower().strip()
+    if is_strict_branded_shortlink(url, plat):
+        return True
+    if plat == "nykaa":
+        return "clnk.in" not in url.lower() and is_valid_affiliate_shortlink(url, plat)
+    return False
 
 logger = logging.getLogger("budgetby.cloud_broadcaster")
 
@@ -148,14 +162,14 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
                 await asyncio.sleep(0.8)
 
         if not live or live.get("error_code") in (403, 429, 503):
-            # Datacenter WAF/rate-limit: allow ONLY if DB row was freshly checked within <= 24h;
-            # never post stale unverified DB prices/MRPs when store scrape is blocked.
+            # Datacenter WAF/rate-limit (common on Flipkart/Myntra): allow if DB row was verified within <= 72h;
+            # never post unverified stale DB prices/MRPs when store scrape is blocked.
             lc_dt = cand.get("last_checked")
             is_fresh_db = False
             if isinstance(lc_dt, datetime):
                 if lc_dt.tzinfo is None:
                     lc_dt = lc_dt.replace(tzinfo=timezone.utc)
-                is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 86400
+                is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 259200
             old_p = float(cand.get("current_price") or 0.0)
             old_m = float(cand.get("mrp") or 0.0)
             min_sav = float(getattr(config, "MIN_DEAL_SAVINGS_INR", 30.0))
@@ -168,7 +182,7 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
                 and old_m <= (15.0 * old_p)
                 and (old_m - old_p) >= min_sav
                 and ((old_m - old_p) / old_m) >= min_disc
-                and is_strict_branded_shortlink(aff_u, store)
+                and _has_channel_affiliate(aff_u, store)
             ):
                 cand["_live_verified"] = False
                 logger.debug(f"🛡️ [STEP C WAF FALLBACK] Allowing recently-checked {store} deal #{pid} (datacenter scrape blocked).")
@@ -186,11 +200,11 @@ async def _verify_step_c_candidate(cand: dict, store: str) -> bool:
                 if isinstance(lc_dt, datetime):
                     if lc_dt.tzinfo is None:
                         lc_dt = lc_dt.replace(tzinfo=timezone.utc)
-                    is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 86400
+                    is_fresh_db = (datetime.now(timezone.utc) - lc_dt).total_seconds() <= 259200
                 old_p = float(cand.get("current_price") or 0.0)
                 old_m = float(cand.get("mrp") or 0.0)
                 cand["_live_verified"] = False
-                return is_fresh_db and old_p > 0 and old_m > old_p and is_strict_branded_shortlink(str(cand.get("affiliate_url") or ""), store)
+                return is_fresh_db and old_p > 0 and old_m > old_p and _has_channel_affiliate(str(cand.get("affiliate_url") or ""), store)
             if pid:
                 await database.execute("UPDATE products SET in_stock = FALSE, last_checked = NOW() WHERE id = $1;", pid)
             return False
@@ -369,16 +383,25 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
         exclude_arr = [int(i) for i in list(exclude_ids)[-300:] if str(i).isdigit()]
         min_savings_inr = float(getattr(config, "MIN_DEAL_SAVINGS_INR", 30.0))
         import time as _t
-        step_c_offset = ((int(_t.time()) // 900) * 500) % 3000
-        slice_offsets = (step_c_offset, 0) if step_c_offset > 0 else (0,)
-        candidates = []
-        for slice_offset in slice_offsets:
-            candidates = await database.fetch("""
+        fresh_offset = ((int(_t.time()) // 900) * 100) % 300
+        broad_offset = ((int(_t.time()) // 900) * 500) % 3000
+        slice_plans = []
+        if fresh_offset > 0:
+            slice_plans.append((True, fresh_offset))
+        slice_plans.append((True, 0))
+        if broad_offset > 0:
+            slice_plans.append((False, broad_offset))
+        slice_plans.append((False, 0))
+
+        for only_fresh, slice_offset in slice_plans:
+            fresh_filter = "AND p.last_checked >= NOW() - INTERVAL '72 hours'" if only_fresh else ""
+            candidates = await database.fetch(f"""
                 WITH candidate_slice AS (
                     SELECT p.id, p.title, p.platform, p.product_url, p.affiliate_url, p.image_url,
                            p.current_price, p.mrp, p.category, p.rating, p.all_time_low, p.min_30d, p.last_checked
                     FROM products p
                     WHERE p.status = 'ACTIVE' AND p.in_stock = TRUE AND p.platform = $1
+                      {fresh_filter}
                     LIMIT 1500 OFFSET $5
                 )
                 SELECT p.id as product_id, p.current_price as posted_price, p.mrp as posted_mrp,
@@ -393,13 +416,13 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                   AND (p.mrp - p.current_price) >= $4
                   AND LENGTH(TRIM(COALESCE(p.title, ''))) > 8
                   AND LOWER(TRIM(p.title)) <> 'product'
-                  AND p.title !~* '^(dp|gp|product)/[a-z0-9]{6,}$'
+                  AND p.title !~* '^(dp|gp|product)/[a-z0-9]{{6,}}$'
                   AND (
                       ($1 = 'amazon' AND (p.affiliate_url ILIKE '%dealpulse21-21%' OR p.affiliate_url ILIKE '%amzn.to%')) OR
                       ($1 = 'flipkart' AND (p.affiliate_url ILIKE '%fktr.in%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
                       ($1 = 'myntra' AND (p.affiliate_url ILIKE '%myntr.it%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
                       ($1 = 'ajio' AND (p.affiliate_url ILIKE '%ajiio.in%' OR p.affiliate_url ILIKE '%ekaro.in%')) OR
-                      ($1 = 'nykaa' AND p.affiliate_url ILIKE '%ekaro.in%')
+                      ($1 = 'nykaa' AND (p.affiliate_url ILIKE '%ekaro.in%' OR (p.affiliate_url ILIKE '%affid=affgrowth%' AND p.affiliate_url ILIKE '%5549565%')))
                   )
                   AND NOT (p.id = ANY($3::bigint[]))
                   AND NOT EXISTS (
@@ -412,11 +435,13 @@ async def _fetch_deal_candidate_for_store(store: str, exclude_ids: set, skip_hun
                       WHERE c.product_id = p.id
                         AND c.expires_at > NOW()
                   )
-                ORDER BY CASE
-                    WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.25 THEN 0
-                    WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.15 THEN 1
-                    ELSE 2
-                END
+                ORDER BY
+                    CASE WHEN p.last_checked >= NOW() - INTERVAL '24 hours' THEN 0 ELSE 1 END,
+                    CASE
+                        WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.25 THEN 0
+                        WHEN ((p.mrp - p.current_price) / p.mrp) >= 0.15 THEN 1
+                        ELSE 2
+                    END
                 LIMIT 25;
             """, store, 0.08, exclude_arr, min_savings_inr, slice_offset)
 
@@ -480,11 +505,12 @@ async def broadcast_single_deal(deal_row: dict) -> bool:
     platform = (prod_dict.get("platform") or "amazon").lower()
 
     # 100% STRICT AFFILIATE SHORTLINK ENFORCEMENT FOR TELEGRAM CHANNEL:
-    # Never post long fallback redirectors (linksredirect.com / affgrowth) or unconverted links to Telegram.
-    # Fallback tracking is still saved in DB for website redirects & converter_worker, while broadcaster
-    # retries a pre-converted branded shortlink deal (clnk.in/fktr.in/myntr.it/ajiio.in) from catalog.
+    # Amazon uses dealpulse21-21/amzn.to; FK/MYN/AJIO require fktr.in/myntr.it/ajiio.in/ekaro.in;
+    # Nykaa prefers ekaro.in shortlink first and falls back to official EarnKaro Profit Link params (never clnk.in).
     aff_url = await get_or_create_affiliate_link(prod_dict, force_fresh=False, allow_fallback=False, allow_bot=True)
-    if not aff_url or not is_strict_branded_shortlink(aff_url, platform):
+    if (not aff_url or not _has_channel_affiliate(aff_url, platform)) and platform == "nykaa":
+        aff_url = await get_or_create_affiliate_link(prod_dict, force_fresh=False, allow_fallback=True, allow_bot=False)
+    if not aff_url or not _has_channel_affiliate(aff_url, platform):
         logger.warning(
             f"⚠️ [AFFILIATE GUARD] Product {pid} ({platform}) lacks branded shortlink (bot skipped/throttled). "
             f"Skipping channel post to avoid raw/fallback link and falling back to pre-converted catalog deal."
@@ -748,8 +774,10 @@ async def run_paced_30s_broadcaster():
                 target_plat = ROTATION_SEQUENCE[_current_seq_idx % len(ROTATION_SEQUENCE)]
 
             # 1. Fetch next candidate deal strictly prioritizing target store
+            # When @ekconverter9bot is cooling down for shortlink stores, skip directly to pre-converted Step C catalog
+            skip_h = target_plat in ("flipkart", "myntra", "ajio") and is_bot_in_cooldown("ekconverter9bot") > 0
             attempt_excludes = set(_last_posted_product_ids)
-            deal_row = await _fetch_deal_candidate_for_store(target_plat, attempt_excludes, skip_hunter=False)
+            deal_row = await _fetch_deal_candidate_for_store(target_plat, attempt_excludes, skip_hunter=skip_h)
             posted_ok = False
 
             if deal_row:

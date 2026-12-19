@@ -34,12 +34,10 @@ async def discover_category(category_path: str, pages: int = 3, sort: str = "pop
                     import json
                     txt = response.text
                     if "window.__PRELOADED_STATE__" in txt:
-                        start_idx = txt.find("window.__PRELOADED_STATE__ =")
-                        if start_idx != -1:
-                            j_str = txt[start_idx + len("window.__PRELOADED_STATE__ ="):].strip()
-                            if j_str.endswith(";"):
-                                j_str = j_str[:-1].strip()
-                            data = json.loads(j_str)
+                        start_idx = txt.find("window.__PRELOADED_STATE__")
+                        brace_idx = txt.find("{", start_idx) if start_idx != -1 else -1
+                        if brace_idx != -1:
+                            data, _ = json.JSONDecoder().raw_decode(txt[brace_idx:])
                             prods = (data.get("categoryListing", {}).get("listingData", {}).get("products") or 
                                      data.get("searchListingPage", {}).get("listingData", {}).get("products") or [])
                             for p in prods:
