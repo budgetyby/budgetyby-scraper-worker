@@ -164,6 +164,53 @@ async def _fetch_daily_schedule_utc(session, target_repo: str, headers: dict) ->
     _SCHEDULE_CACHE["ts"] = now_ts
     return _SCHEDULE_CACHE["utc_hm"]
 
+async def _is_setup_only_failure(session, headers: dict, run: dict) -> bool:
+    """
+    Return True ONLY when a workflow run failed inside early runner/dependency setup (step <= 4).
+    Prevents retry storms when Instagram auth, account lockouts, or Veo generation fail in Step 5+.
+    """
+    jobs_url = run.get("jobs_url")
+    if not jobs_url:
+        return False
+    try:
+        rj = await session.get(jobs_url, headers=headers)
+        if rj.status_code != 200:
+            return False
+        jobs = rj.json().get("jobs") or []
+        saw_failed_step = False
+        for job in jobs:
+            for step in job.get("steps") or []:
+                if step.get("conclusion") != "failure":
+                    continue
+                saw_failed_step = True
+                step_num = int(step.get("number") or 0)
+                step_name = (step.get("name") or "").lower()
+                if step_num >= 5 or any(
+                    tok in step_name
+                    for tok in ("5.", "6.", "curate", "commercial", "publish", "preflight", "instagram", "gemini")
+                ):
+                    return False
+        return saw_failed_step
+    except Exception:
+        return False
+
+
+async def _should_retry_slot_failure(session, headers: dict, slot_runs: list, max_elapsed_sec: int = 180) -> bool:
+    """Allow at most 1 automatic recovery dispatch when the single slot run died in early setup."""
+    if len(slot_runs) != 1:
+        return False
+    run = slot_runs[0]
+    if run.get("conclusion") != "failure" or not run.get("updated_at") or not run.get("created_at"):
+        return False
+    elapsed = (
+        datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
+        - datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+    ).total_seconds()
+    if elapsed >= max_elapsed_sec:
+        return False
+    return await _is_setup_only_failure(session, headers, run)
+
+
 async def commercial_dispatch_tick():
     """
     Runs inside the 24/7 cloud worker to bypass GitHub Actions' free-tier cron delays:
@@ -206,16 +253,8 @@ async def commercial_dispatch_tick():
                         run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
                         for run in slot_runs
                     )
-                    # Allow at most 1 automatic recovery dispatch if the only run failed cleanly during preflight/setup (<180s)
-                    can_retry_preflight = (
-                        len(slot_runs) == 1
-                        and slot_runs[0].get("conclusion") == "failure"
-                        and slot_runs[0].get("updated_at")
-                        and (
-                            datetime.fromisoformat(slot_runs[0]["updated_at"].replace("Z", "+00:00"))
-                            - datetime.fromisoformat(slot_runs[0]["created_at"].replace("Z", "+00:00"))
-                        ).total_seconds() < 180
-                    )
+                    # Allow at most 1 automatic recovery dispatch if the only run died in runner/dependency setup (step <= 4)
+                    can_retry_preflight = await _should_retry_slot_failure(session, headers, slot_runs, max_elapsed_sec=180)
                     if (not slot_runs or can_retry_preflight) and not has_active_or_ok:
                         disp_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/daily_commercial.yml/dispatches"
                         dr = await session.post(disp_url, headers=headers, json={"ref": "main", "inputs": {"check_auth_only": "false"}})
@@ -250,15 +289,7 @@ async def commercial_dispatch_tick():
                             run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
                             for run in slot_ec_runs
                         )
-                        can_retry_ec_preflight = (
-                            len(slot_ec_runs) == 1
-                            and slot_ec_runs[0].get("conclusion") == "failure"
-                            and slot_ec_runs[0].get("updated_at")
-                            and (
-                                datetime.fromisoformat(slot_ec_runs[0]["updated_at"].replace("Z", "+00:00"))
-                                - datetime.fromisoformat(slot_ec_runs[0]["created_at"].replace("Z", "+00:00"))
-                            ).total_seconds() < 120
-                        )
+                        can_retry_ec_preflight = await _should_retry_slot_failure(session, headers, slot_ec_runs, max_elapsed_sec=120)
                         if (not slot_ec_runs or can_retry_ec_preflight) and not has_ec_active_or_ok:
                             disp_ec = f"https://api.github.com/repos/{target_repo}/actions/workflows/evening_deals_carousel.yml/dispatches"
                             er = await session.post(disp_ec, headers=headers, json={"ref": "main", "inputs": {"mode": "publish"}})
