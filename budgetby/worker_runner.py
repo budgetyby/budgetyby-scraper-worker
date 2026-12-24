@@ -140,7 +140,7 @@ async def self_relay_trigger():
         await asyncio.sleep(10)
     return False
 
-_SCHEDULE_CACHE = {"ts": 0.0, "utc_hm": (5, 40)}
+_SCHEDULE_CACHE = {"ts": 0.0, "utc_hm": (5, 30)}
 
 async def _fetch_daily_schedule_utc(session, target_repo: str, headers: dict) -> tuple[int, int]:
     """Reads cron 'MM HH * * *' from daily_commercial.yml so schedule edits apply live without restarting worker."""
