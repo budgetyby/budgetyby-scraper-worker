@@ -140,29 +140,31 @@ async def self_relay_trigger():
         await asyncio.sleep(10)
     return False
 
-_SCHEDULE_CACHE = {"ts": 0.0, "utc_hm": (5, 30)}
+_SCHEDULE_CACHE = {"ts": 0.0, "utc_hms": [(5, 30), (11, 30)]}
 
-async def _fetch_daily_schedule_utc(session, target_repo: str, headers: dict) -> tuple[int, int]:
-    """Reads cron 'MM HH * * *' from daily_commercial.yml so schedule edits apply live without restarting worker."""
+async def _fetch_daily_schedule_utc_list(session, target_repo: str, headers: dict) -> list[tuple[int, int]]:
+    """Reads cron 'MM H1,H2 * * *' from daily_commercial.yml so schedule edits apply live without restarting worker."""
     now_ts = time.time()
     if now_ts - _SCHEDULE_CACHE["ts"] < 300:
-        return _SCHEDULE_CACHE["utc_hm"]
+        return _SCHEDULE_CACHE["utc_hms"]
     try:
         raw_headers = dict(headers)
         raw_headers["Accept"] = "application/vnd.github.raw"
         url = f"https://api.github.com/repos/{target_repo}/contents/.github/workflows/daily_commercial.yml?ref=main"
         resp = await session.get(url, headers=raw_headers)
         if resp.status_code == 200:
-            m = re.search(r"cron:\s*['\"](\d+)\s+(\d+)\s+\*\s+\*\s+\*['\"]", resp.text)
+            m = re.search(r"cron:\s*['\"](\d+)\s+([\d,]+)\s+\*\s+\*\s+\*['\"]", resp.text)
             if m:
-                parsed = (int(m.group(2)), int(m.group(1)))
-                if parsed != _SCHEDULE_CACHE["utc_hm"]:
-                    logger.info(f"🗓️ [SCHEDULER] Synced live cron from daily_commercial.yml: {parsed[1]:02d} {parsed[0]:02d} * * * UTC")
-                _SCHEDULE_CACHE["utc_hm"] = parsed
+                cron_min = int(m.group(1))
+                parsed = [(int(h), cron_min) for h in m.group(2).split(",") if h.strip().isdigit()]
+                if parsed and parsed != _SCHEDULE_CACHE["utc_hms"]:
+                    logger.info(f"🗓️ [SCHEDULER] Synced live Reel crons from daily_commercial.yml: {parsed} UTC")
+                if parsed:
+                    _SCHEDULE_CACHE["utc_hms"] = parsed
     except Exception as e:
         logger.debug(f"[SCHEDULER] Could not refresh live cron: {e}")
     _SCHEDULE_CACHE["ts"] = now_ts
-    return _SCHEDULE_CACHE["utc_hm"]
+    return _SCHEDULE_CACHE["utc_hms"]
 
 async def _is_setup_only_failure(session, headers: dict, run: dict) -> bool:
     """
@@ -231,35 +233,40 @@ async def commercial_dispatch_tick():
     }
     try:
         async with AsyncSession(timeout=15) as session:
-            cron_hour, cron_min = await _fetch_daily_schedule_utc(session, target_repo, headers)
-            ist_total_mins = (cron_hour * 60 + cron_min + 330) % 1440
-            base_slot_ist = now_ist.replace(hour=ist_total_mins // 60, minute=ist_total_mins % 60, second=0, microsecond=0)
-            candidate_slots = [base_slot_ist - timedelta(days=1), base_slot_ist, base_slot_ist + timedelta(days=1)]
+            cron_hms = await _fetch_daily_schedule_utc_list(session, target_repo, headers)
+            candidate_slots = []
+            for cron_hour, cron_min in cron_hms:
+                ist_total_mins = (cron_hour * 60 + cron_min + 330) % 1440
+                base_slot_ist = now_ist.replace(hour=ist_total_mins // 60, minute=ist_total_mins % 60, second=0, microsecond=0)
+                candidate_slots.extend([base_slot_ist - timedelta(days=1), base_slot_ist, base_slot_ist + timedelta(days=1)])
 
             dc_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/daily_commercial.yml/runs?per_page=8"
             r_dc = await session.get(dc_url, headers=headers)
             dc_runs = r_dc.json().get("workflow_runs", []) if r_dc.status_code == 200 else []
+            dc_busy = any(run.get("status") in ("in_progress", "queued") for run in dc_runs)
 
-            # 1. Exact Daily Commercial Trigger Window ([0, 35] min after scheduled IST slot, with 1 fast-preflight retry if <180s failure)
-            for slot in candidate_slots:
-                diff_mins = (now_ist - slot).total_seconds() / 60.0
-                if 0.0 <= diff_mins <= 35.0:
-                    window_start_ist = slot - timedelta(minutes=10)
-                    slot_runs = [
-                        run for run in dc_runs
-                        if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= window_start_ist
-                    ]
-                    has_active_or_ok = any(
-                        run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
-                        for run in slot_runs
-                    )
-                    # Allow at most 1 automatic recovery dispatch if the only run died in runner/dependency setup (step <= 4)
-                    can_retry_preflight = await _should_retry_slot_failure(session, headers, slot_runs, max_elapsed_sec=180)
-                    if (not slot_runs or can_retry_preflight) and not has_active_or_ok:
-                        disp_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/daily_commercial.yml/dispatches"
-                        dr = await session.post(disp_url, headers=headers, json={"ref": "main", "inputs": {"check_auth_only": "false"}})
-                        logger.info(f"🎬 [CLOUD SCHEDULER] Dispatched daily_commercial.yml for {slot.strftime('%H:%M IST')} slot at {now_ist.strftime('%H:%M IST')}: status={dr.status_code}")
-                        return
+            # 1. Exact Daily Commercial Trigger Window (1.5..45 min after each scheduled IST slot: 11 AM & 5 PM)
+            if not dc_busy:
+                for slot in candidate_slots:
+                    diff_mins = (now_ist - slot).total_seconds() / 60.0
+                    if 1.5 <= diff_mins <= 45.0:
+                        window_start_ist = slot - timedelta(minutes=10)
+                        slot_runs = [
+                            run for run in dc_runs
+                            if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(ist) >= window_start_ist
+                            and "check_auth_only: true" not in (run.get("display_title") or "")
+                        ]
+                        has_active_or_ok = any(
+                            run.get("status") in ("in_progress", "queued") or run.get("conclusion") == "success"
+                            for run in slot_runs
+                        )
+                        # Allow at most 1 automatic recovery dispatch if the only run died in runner/dependency setup (step <= 4)
+                        can_retry_preflight = await _should_retry_slot_failure(session, headers, slot_runs, max_elapsed_sec=180)
+                        if (not slot_runs or can_retry_preflight) and not has_active_or_ok:
+                            disp_url = f"https://api.github.com/repos/{target_repo}/actions/workflows/daily_commercial.yml/dispatches"
+                            dr = await session.post(disp_url, headers=headers, json={"ref": "main", "inputs": {"check_auth_only": "false"}})
+                            logger.info(f"🎬 [CLOUD SCHEDULER] Dispatched daily_commercial.yml for {slot.strftime('%H:%M IST')} slot at {now_ist.strftime('%H:%M IST')}: status={dr.status_code}")
+                            return
 
             # 2. Exact 6-Hour Top-10 Deals Carousel Trigger (1 AM, 7 AM, 1 PM, 7 PM IST)
             carousel_slots = []
